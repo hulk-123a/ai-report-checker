@@ -42,6 +42,7 @@ export function buildMarkdown(
     lines.push(`- **任务书要求**：${requirement.requirement}`);
     lines.push(`- **判定理由**：${result.reason}`);
     lines.push(`- **置信度**：${Math.round(result.confidence * 100)}%`);
+    lines.push(`- **人工复核**：${result.needsReview ? '建议复核（置信度偏低、结论矛盾或缺少可引用证据）' : '可按常规流程复核'}`);
     lines.push(`- **修改建议**：${result.suggestion}`);
     if (result.evidence.length) {
       lines.push('- **报告原文证据**：');

@@ -9,7 +9,11 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "serve": "node server/index.mjs",
-    "test:core": "esbuild scripts/selftest.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/selftest.mjs && node node_modules/.cache/selftest.mjs"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test:core": "esbuild scripts/selftest.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/selftest.mjs && node node_modules/.cache/selftest.mjs",
+    "test:mcp": "node scripts/mcp-smoke.mjs",
+    "verify": "npm run lint && npm run typecheck && npm run test:core && npm run test:mcp && npm run build"
   },
   "dependencies": {
     "mammoth": "^1.8.0",
@@ -21,7 +25,11 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^9.39.4",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^17.14.0",
     "typescript": "^5.6.3",
+    "typescript-eslint": "^8.73.0",
     "vite": "^5.4.11"
   }
 }

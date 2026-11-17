@@ -1,5 +1,5 @@
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { ParsedDoc } from '../types';
+import type { DocSource, ParsedDoc } from '../types';
 import { chunkText } from './chunk';
 import { callLlmText, fileToDataUrl, type ChatMessage } from './llm';
 import { IMAGE_OCR_PROMPT } from './multimodal';
@@ -13,9 +13,14 @@ function normalize(raw: string): string {
 }
 
 /** 把纯文本包装成带切片与偏移的文档对象，上传文件与示例数据共用 */
-export function buildDoc(name: string, raw: string, prefix: string): ParsedDoc {
+export function buildDoc(
+  name: string,
+  raw: string,
+  prefix: string,
+  source: DocSource = 'file',
+): ParsedDoc {
   const text = normalize(raw);
-  return { name, text, chunks: chunkText(text, prefix) };
+  return { name, text, chunks: chunkText(text, prefix), source };
 }
 
 async function readPdf(file: File): Promise<string> {
@@ -53,16 +58,14 @@ export async function parseFile(file: File, prefix: string): Promise<ParsedDoc> 
   if (normalize(raw).length < 30) {
     throw new Error('未能从文件中提取到有效文字（扫描件请先转成文字版 PDF 或直接粘贴）');
   }
-  return buildDoc(file.name, raw, prefix);
+  return buildDoc(file.name, raw, prefix, 'file');
 }
 
-/**
- * 图像模态：把报告/任务书截图交给服务端视觉模型做 OCR，转成纯文本后构建文档。
- * 图片在浏览器端转 data URL 直接发送，不落服务器磁盘；转换结果回流到统一核查链路。
- */
-export async function parseImage(file: File, prefix: string, signal?: AbortSignal): Promise<ParsedDoc> {
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp'];
+
+async function ocrOne(file: File, signal?: AbortSignal): Promise<string> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  if (!['png', 'jpg', 'jpeg', 'webp', 'bmp'].includes(ext)) {
+  if (!IMAGE_EXTS.includes(ext)) {
     throw new Error('图片仅支持 PNG / JPG / JPEG / WEBP / BMP');
   }
   const dataUrl = await fileToDataUrl(file);
@@ -77,9 +80,35 @@ export async function parseImage(file: File, prefix: string, signal?: AbortSigna
   ];
   const raw = await callLlmText(messages, { vision: true, maxTokens: 4096, temperature: 0, signal });
   if (normalize(raw).length < 30) {
-    throw new Error('图片未能识别出足够文字，请更换清晰度更高的截图或改用粘贴文本');
+    throw new Error(`「${file.name}」未能识别出足够文字，请更换清晰度更高的截图或改用粘贴文本`);
   }
-  const doc = buildDoc(`${file.name}（OCR）`, raw, prefix);
-  doc.name = `${file.name} · 图像OCR`;
+  return normalize(raw);
+}
+
+/**
+ * 图像模态：把截图交给服务端视觉模型 OCR，转成纯文本后构建文档。
+ *
+ * 多张截图按上传顺序合并为**同一份文档**，页与页之间插入页码分隔符，
+ * 使「拍照/截图」这一模态与文本模态汇入同一条切片—检索—核查链路，
+ * 而不是把多模态做成独立功能入口。
+ */
+export async function parseImages(
+  files: File[],
+  prefix: string,
+  signal?: AbortSignal,
+  onProgress?: (done: number, total: number) => void,
+): Promise<ParsedDoc> {
+  if (files.length === 0) throw new Error('未选择任何图片');
+  const parts: string[] = [];
+  for (let index = 0; index < files.length; index += 1) {
+    onProgress?.(index, files.length);
+    const text = await ocrOne(files[index], signal);
+    parts.push(files.length > 1 ? `【第 ${index + 1} 页 · 图像 OCR】\n${text}` : text);
+  }
+  onProgress?.(files.length, files.length);
+
+  const name =
+    files.length > 1 ? `截图 ×${files.length} · 图像OCR` : `${files[0].name} · 图像OCR`;
+  const doc = buildDoc(name, parts.join('\n\n'), prefix, 'image');
   return doc;
 }

@@ -172,13 +172,18 @@ export function validateResults(
       .filter((entry): entry is Evidence => entry !== null)
       .slice(0, 3);
 
+    const confidence = Math.max(0, Math.min(1, Number(record.confidence) || 0.5));
+    const finalStatus: CheckStatus = status === 'covered' && evidence.length === 0 ? 'partial' : status;
+
     return {
       id: requirement.id,
-      status: status === 'covered' && evidence.length === 0 ? 'partial' : status,
-      confidence: Math.max(0, Math.min(1, Number(record.confidence) || 0.5)),
+      status: finalStatus,
+      confidence,
       reason: String(record.reason ?? '模型未给出判定依据').slice(0, 300),
       evidence,
       suggestion: String(record.suggestion ?? '建议对照任务书补充相应内容').slice(0, 300),
+      // 可控性兜底：证据不足、结论矛盾或置信度过低时，显式要求人工复核
+      needsReview: confidence < 0.45 || finalStatus === 'conflict' || evidence.length === 0,
     };
   });
 }
@@ -311,6 +316,7 @@ ${JSON.stringify(requirements, null, 1)}
 
   let bundles: EvidenceBundle[] = [];
   let usedTool = false;
+  let toolCallCount = 0;
   try {
     const toolResult = await callLlm(
       [system, { role: 'user', content: toolPrompt }],
@@ -335,6 +341,7 @@ ${JSON.stringify(requirements, null, 1)}
       }
     }
     usedTool = toolResult.toolCalls.length > 0;
+    toolCallCount = toolResult.toolCalls.length;
   } catch {
     // 模型不支持 Function Calling / 调用失败：降级为本地 BM25，保证链路可用
     bundles = fallbackRetrieve(requirements, report);
@@ -357,6 +364,14 @@ ${JSON.stringify(requirements, null, 1)}
   );
   const results = validateResults(parseJsonArray(judgeRaw), requirements, report);
 
-  onStage('done', '核查完成', `共生成 ${results.length} 条可追溯结论`);
+  const evidenceCount = results.reduce((sum, item) => sum + item.evidence.length, 0);
+  const traced = usedTool
+    ? `${toolCallCount} 次工具调用`
+    : `${bundles.length} 条本地检索`;
+  onStage(
+    'done',
+    '核查完成',
+    `共 ${results.length} 条结论 · ${traced} · ${evidenceCount} 条可追溯引用`,
+  );
   return { requirements, results, bundles };
 }

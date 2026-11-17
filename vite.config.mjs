@@ -23,11 +23,18 @@ export default defineConfig({
   preview: { port: 4173 },
   build: {
     target: 'es2022',
+    // 首屏只需 React + 应用代码；解析器与示例数据独立分包，按需加载
     rollupOptions: {
       output: {
-        // pdf.js 体积较大，单独分包并按需加载，优化首屏
-        manualChunks: { pdf: ['pdfjs-dist'] },
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('pdfjs-dist')) return 'pdf';
+          if (id.includes('mammoth')) return 'mammoth';
+          if (id.includes('react') || id.includes('scheduler')) return 'react-vendor';
+          return 'vendor';
+        },
       },
     },
+    chunkSizeWarningLimit: 900,
   },
 });

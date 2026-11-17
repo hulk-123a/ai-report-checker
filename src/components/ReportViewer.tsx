@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import type { ParsedDoc } from '../types';
 
 interface Props {
@@ -7,40 +7,53 @@ interface Props {
   jump: { id: string; seq: number } | null;
 }
 
-export function ReportViewer({ doc, highlightIds, jump }: Props) {
+export const ReportViewer = memo(function ReportViewer({ doc, highlightIds, jump }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!jump) return;
-    const target = containerRef.current?.querySelector(`[data-chunk-id="${jump.id}"]`);
-    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const target = containerRef.current?.querySelector<HTMLElement>(`[data-chunk-id="${jump.id}"]`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // 同步移动焦点，键盘用户不必再从列表顶部重新 Tab
+    target.focus({ preventScroll: true });
   }, [jump]);
 
   return (
-    <section className="panel report-panel">
+    <section className="panel report-panel" aria-labelledby="report-title">
       <div className="panel-head">
-        <h3>报告原文</h3>
-        <small>{doc ? doc.name : '尚未载入'}</small>
+        <h2 id="report-title">报告原文</h2>
+        <small title={doc?.name}>{doc ? doc.name : '尚未载入'}</small>
       </div>
-      <div className="report-scroll" ref={containerRef}>
+      <div
+        className={`report-scroll ${doc ? '' : 'is-empty'}`}
+        ref={containerRef}
+        role="region"
+        aria-label="实践报告原文，可滚动查看"
+        tabIndex={0}
+      >
         {!doc ? (
-          <p className="empty-hint">上传实践报告后，这里按章节展示原文；点击左侧证据引用会自动滚动并高亮对应段落。</p>
+          <p className="empty-hint">
+            上传实践报告后，这里按章节展示原文；点击左侧证据引用会自动滚动并高亮对应段落。
+          </p>
         ) : (
           doc.chunks.map((chunk) => (
-            <div
+            <article
               key={chunk.id}
               data-chunk-id={chunk.id}
+              tabIndex={-1}
               className={`report-chunk ${highlightIds.includes(chunk.id) ? 'is-highlight' : ''}`}
+              aria-label={`${chunk.id} ${chunk.heading}`}
             >
               <div className="chunk-meta">
                 <span>{chunk.id}</span>
                 <span>{chunk.heading}</span>
               </div>
               <p>{chunk.text}</p>
-            </div>
+            </article>
           ))
         )}
       </div>
     </section>
   );
-}
+});

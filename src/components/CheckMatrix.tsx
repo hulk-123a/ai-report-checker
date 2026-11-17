@@ -1,3 +1,4 @@
+import { memo, useId } from 'react';
 import { STATUS_META } from '../lib/export';
 import type { CheckResult, EvidenceBundle, Requirement } from '../types';
 
@@ -10,63 +11,126 @@ interface Props {
   onJump: (chunkId: string) => void;
 }
 
-export function CheckMatrix({ requirements, results, bundles, activeId, onSelect, onJump }: Props) {
+/**
+ * 核查矩阵：逐条展示「要求 → 判定 → 证据 → 建议」。
+ * 语义上每条结论是一个 article，标题由要求项提供；展开状态通过 aria-expanded / aria-controls 暴露。
+ */
+export const CheckMatrix = memo(function CheckMatrix({
+  requirements,
+  results,
+  bundles,
+  activeId,
+  onSelect,
+  onJump,
+}: Props) {
+  const uid = useId();
+
   return (
-    <div className="matrix">
+    <div className="matrix" role="list" aria-label="逐条核查结论">
       {requirements.map((requirement) => {
         const result = results.find((item) => item.id === requirement.id);
         const meta = STATUS_META[result?.status ?? 'missing'];
         const bundle = bundles.find((item) => item.requirementId === requirement.id);
         const active = activeId === requirement.id;
+        const titleId = `${uid}-title-${requirement.id}`;
+        const bodyId = `${uid}-body-${requirement.id}`;
+        const qidId = `${uid}-qid-${requirement.id}`;
+        const statusId = `${uid}-status-${requirement.id}`;
 
         return (
-          <article key={requirement.id} className={`matrix-item ${active ? 'is-active' : ''}`}>
-            <button type="button" className="matrix-head" onClick={() => onSelect(requirement.id)}>
-              <span className="qid">{requirement.id}</span>
-              <span className="qtitle">{requirement.title}</span>
-              <span className="qtag">{requirement.category}</span>
-              <span className={`status ${meta.tone}`}>{meta.icon} {meta.label}</span>
-              <span className="chevron">{active ? '−' : '+'}</span>
-            </button>
+          <article
+            key={requirement.id}
+            className={`matrix-item ${active ? 'is-active' : ''}`}
+            role="listitem"
+            aria-labelledby={titleId}
+          >
+            <h3 className="matrix-heading">
+              <button
+                type="button"
+                className="matrix-head"
+                onClick={() => onSelect(requirement.id)}
+                aria-expanded={active}
+                aria-controls={bodyId}
+                aria-labelledby={`${qidId} ${titleId} ${statusId}`}
+              >
+                <span className="qid" id={qidId}>
+                  {requirement.id}
+                </span>
+                <span className="qtitle" id={titleId} title={requirement.title}>
+                  {requirement.title}
+                </span>
+                <span className="qtag">{requirement.category}</span>
+                <span className={`status ${meta.tone}`} id={statusId}>
+                  <span aria-hidden="true">{meta.icon}</span>
+                  <span className="sr-only">核查状态：</span>
+                  {meta.label}
+                </span>
+                <span className="chevron" aria-hidden="true">
+                  {active ? '−' : '+'}
+                </span>
+              </button>
+            </h3>
 
             {active && (
-              <div className="matrix-body">
-                <div className="field">
-                  <label>任务书要求</label>
-                  <p>{requirement.requirement}</p>
-                </div>
-                <div className="field">
-                  <label>判定理由 <span className="confidence">置信度 {Math.round((result?.confidence ?? 0) * 100)}%</span></label>
-                  <p>{result?.reason ?? '暂无判定结果'}</p>
-                </div>
-                <div className="field">
-                  <label>报告原文证据</label>
-                  {result?.evidence.length ? (
-                    <ul className="evidence-list">
-                      {result.evidence.map((evidence, index) => (
-                        <li key={`${evidence.chunkId}-${index}`}>
-                          <button type="button" onClick={() => onJump(evidence.chunkId)} title="点击定位到报告原文">
-                            <span className="chunk-id">{evidence.chunkId}</span>
-                            <q>{evidence.quote}</q>
-                            <span className="locate">定位 →</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="no-evidence">未检索到可引用证据 —— 按防幻觉规则判定为缺失 / 部分满足</p>
-                  )}
-                </div>
-                <div className="field">
-                  <label>修改建议</label>
-                  <p className="suggestion">{result?.suggestion ?? '—'}</p>
-                </div>
+              <div className="matrix-body" id={bodyId}>
+                <dl className="field-list">
+                  <div className="field">
+                    <dt>任务书要求</dt>
+                    <dd>{requirement.requirement}</dd>
+                  </div>
+                  <div className="field">
+                    <dt>
+                      判定理由
+                      <span className="confidence">置信度 {Math.round((result?.confidence ?? 0) * 100)}%</span>
+                      {result?.needsReview && <span className="review-badge">建议人工复核</span>}
+                    </dt>
+                    <dd>{result?.reason ?? '暂无判定结果'}</dd>
+                  </div>
+                  <div className="field">
+                    <dt>报告原文证据</dt>
+                    <dd>
+                      {result?.evidence.length ? (
+                        <ul className="evidence-list">
+                          {result.evidence.map((evidence, index) => (
+                            <li key={`${evidence.chunkId}-${index}`}>
+                              <button
+                                type="button"
+                                onClick={() => onJump(evidence.chunkId)}
+                                title="点击定位到报告原文"
+                                aria-label={`定位到报告原文片段 ${evidence.chunkId}：${evidence.quote}`}
+                              >
+                                <span className="chunk-id">{evidence.chunkId}</span>
+                                <q>{evidence.quote}</q>
+                                <span className="locate" aria-hidden="true">
+                                  定位 →
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="no-evidence">未检索到可引用证据 —— 按防幻觉规则判定为缺失 / 部分满足</p>
+                      )}
+                    </dd>
+                  </div>
+                  <div className="field">
+                    <dt>修改建议</dt>
+                    <dd className="suggestion">{result?.suggestion ?? '—'}</dd>
+                  </div>
+                </dl>
+
                 {bundle && bundle.chunkIds.length > 0 && (
                   <div className="retrieve-line">
                     <span>检索命中</span>
                     {bundle.chunkIds.map((id, index) => (
-                      <button type="button" key={id} onClick={() => onJump(id)}>
-                        {id}<small>{bundle.scores[index]?.toFixed(1)}</small>
+                      <button
+                        type="button"
+                        key={id}
+                        onClick={() => onJump(id)}
+                        aria-label={`查看检索命中片段 ${id}，BM25 相关度 ${bundle.scores[index]?.toFixed(1)}`}
+                      >
+                        {id}
+                        <small aria-hidden="true">{bundle.scores[index]?.toFixed(1)}</small>
                       </button>
                     ))}
                   </div>
@@ -78,4 +142,4 @@ export function CheckMatrix({ requirements, results, bundles, activeId, onSelect
       })}
     </div>
   );
-}
+});

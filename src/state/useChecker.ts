@@ -1,6 +1,6 @@
 import { useCallback, useReducer, useRef } from 'react';
 import { runCheck, validateResults, type CheckOutput } from '../lib/agent';
-import { buildDoc, parseFile, parseImage } from '../lib/parse';
+import { buildDoc, parseFile, parseImages } from '../lib/parse';
 import { retrieve } from '../lib/retrieve';
 import { isSpeechSupported, startVoiceToText, type VoiceSession } from '../lib/multimodal';
 import {
@@ -147,21 +147,25 @@ export function useChecker() {
       dispatch({ type: 'error', message: '文本内容过短，请至少输入 30 个字符' });
       return;
     }
-    const doc = buildDoc(name, text, kind === 'task' ? 't' : 'r');
+    const doc = buildDoc(name, text, kind === 'task' ? 't' : 'r', 'text');
     dispatch(kind === 'task' ? { type: 'setTask', doc } : { type: 'setReport', doc });
   }, []);
 
-  /** 图像模态：视觉模型 OCR → 统一文档结构 */
-  const loadImage = useCallback(async (kind: DocKind, file: File) => {
-    dispatch({ type: 'stage', stage: 'parsing', label: `视觉识别 ${file.name}` });
-    dispatch({ type: 'stage', stage: 'idle', label: '图像 OCR 进行中', detail: '调用视觉模型提取文字' });
+  /** 图像模态：视觉模型 OCR（支持多张截图合并）→ 统一文档结构 */
+  const loadImages = useCallback(async (kind: DocKind, files: File[]) => {
+    const label = files.length > 1 ? `${files.length} 张截图` : files[0]?.name ?? '图片';
+    dispatch({ type: 'stage', stage: 'parsing', label: `视觉识别 ${label}`, detail: '调用视觉模型提取文字' });
     try {
-      const doc = await parseImage(file, kind === 'task' ? 't' : 'r');
+      const doc = await parseImages(files, kind === 'task' ? 't' : 'r', undefined, (done, total) => {
+        if (total > 1 && done < total) {
+          dispatch({ type: 'stage', stage: 'parsing', label: `视觉识别 ${done + 1}/${total} 页` });
+        }
+      });
       dispatch(kind === 'task' ? { type: 'setTask', doc } : { type: 'setReport', doc });
       dispatch({
         type: 'stage',
         stage: 'idle',
-        label: `${file.name} 图像识别完成`,
+        label: `${label} 图像识别完成`,
         detail: `OCR 提取 ${doc.text.length} 字符 / ${doc.chunks.length} 个片段`,
       });
     } catch (error) {
@@ -170,7 +174,6 @@ export function useChecker() {
   }, []);
 
   const voiceSessionRef = useRef<VoiceSession | null>(null);
-  const voiceKindRef = useRef<DocKind>('task');
 
   /** 语音模态：浏览器端语音识别，识别完成自动汇入对应文档（与文本/图像同一链路） */
   const toggleVoice = useCallback((kind: DocKind) => {
@@ -184,7 +187,6 @@ export function useChecker() {
       dispatch({ type: 'error', message: '当前浏览器不支持语音识别，请使用 Chrome / Edge' });
       return;
     }
-    voiceKindRef.current = kind;
     const targetKind = kind;
     dispatch({ type: 'voiceDraft', text: '' });
     dispatch({ type: 'listening', value: true });
@@ -205,7 +207,12 @@ export function useChecker() {
           dispatch({ type: 'error', message: '语音识别内容过短，请至少口述 30 字' });
           return;
         }
-        const doc = buildDoc(`语音口述-${targetKind === 'task' ? '任务书' : '报告'}.txt`, finalText, targetKind === 'task' ? 't' : 'r');
+        const doc = buildDoc(
+          `语音口述-${targetKind === 'task' ? '任务书' : '报告'}.txt`,
+          finalText,
+          targetKind === 'task' ? 't' : 'r',
+          'voice',
+        );
         dispatch(targetKind === 'task' ? { type: 'setTask', doc } : { type: 'setReport', doc });
         dispatch({
           type: 'stage',
@@ -270,8 +277,8 @@ export function useChecker() {
 
   /** 离线演示：除模型调用外，检索与证据链校验走的都是真实代码路径 */
   const loadDemo = useCallback(() => {
-    const task = buildDoc('示例-实训任务书.txt', SAMPLE_TASK_TEXT, 't');
-    const report = buildDoc('示例-实践报告.txt', SAMPLE_REPORT_TEXT, 'r');
+    const task = buildDoc('示例-实训任务书.txt', SAMPLE_TASK_TEXT, 't', 'text');
+    const report = buildDoc('示例-实践报告.txt', SAMPLE_REPORT_TEXT, 'r', 'text');
     const requirements = SAMPLE_REQUIREMENTS;
     const bundles: EvidenceBundle[] = requirements.map((requirement) => {
       const hits = retrieve(
@@ -295,7 +302,7 @@ export function useChecker() {
     state,
     loadFile,
     loadText,
-    loadImage,
+    loadImages,
     toggleVoice,
     run,
     cancel,

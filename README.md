@@ -11,9 +11,9 @@
 | --- | --- | --- |
 | AI 技术深度 | 35% | **Function Calling 工具调用闭环**（模型自主决定检索意图并真实执行 BM25）+ 标准 **MCP Server** + 三模态（文本 / 图像 OCR / 语音）统一链路 + BM25 检索增强 + 结构化 Prompt + SSE 流式 + 证据链硬校验与防幻觉兜底 |
 | 创新性 | 25% | 选题创新（教学材料合规核查，非通用问答）；方案创新（引用反查片段 id 杜绝编造定位、可标准化输出的 MCP 工具）；交互创新（双栏对照 + 证据回跳原文 + 思考过程可视化 + 语音/截图录入） |
-| 前端工程质量 | 10% | React 18 + TypeScript 严格模式、组件化拆分、useReducer 状态管理、懒加载 PDF/DOCX 解析器、代码分割与长缓存、流式增量合并渲染 |
+| 前端工程质量 | 10% | React 18 + TypeScript 严格模式 + ESLint 9 零告警、组件化 + useReducer、memo 隔离流式重渲染、PDF/DOCX 按需分包、Brotli + immutable 缓存、WCAG 2.1 AA 语义与键盘支持、4 档响应式 |
 | 实用性 | 10% | 真实实训场景，可覆盖课程设计、毕业设计、实习报告；导出 Markdown 核查报告可直接交老师 |
-| 用户体验 | 10% | 响应式三栏布局、状态徽章、置信度、流式输出、加载/错误边界、证据一键定位、多模态录入 |
+| 用户体验 | 10% | 三栏/两栏/单栏自适应、证据回跳并同步焦点、流式输出与阶段时间线、快捷键、错误边界与重试、多模态录入、低置信度「建议人工复核」 |
 | 社会价值与商业潜力 | 10% | 减轻教师批改负担、帮助学生自查；明确的 SaaS / 私有化 / 平台增值 / MCP 生态四类商业模式与可持续路径 |
 
 ## 技术架构
@@ -25,11 +25,14 @@
 ├─ 检索增强：BM25 + 中文二元字组 + 章节标题加权（纯前端，零外部依赖）
 ├─ Function Calling Agent：① 拆解要求 ② 模型调用 retrieve_evidence 工具取证 ③ 逐条判定
 ├─ 结果硬校验：引用必须真实存在于报告，否则丢弃；无证据不得判「已覆盖」
-└─ 交互：双栏对照 / 核查矩阵 / 流式时间线 / 证据回跳 / 导出
+├─ 低置信度兜底：置信度 <0.45 / 矛盾 / 无证据 → 自动标记「建议人工复核」
+├─ 交互：双栏对照 / 核查矩阵 / 流式时间线 / 证据回跳 / 导出 / 快捷键
+└─ 工程质量：语义化 HTML + WCAG 2.1 AA · memo 隔离流式重渲染 · 4 档响应式 · ErrorBoundary
                           ↕ 同源 /api/llm（tools 透传 / vision 通道 / 只传命中片段）
-服务端（极简接入层，约 170 行）
+服务端（极简接入层，约 180 行）
 ├─ Node 原生 http：静态托管 + OpenAI 兼容 Chat 接口反向代理（密钥仅在服务端）
-└─ 视觉通道：独立视觉模型配置，图片不落磁盘
+├─ 视觉通道：独立视觉模型配置，图片不落磁盘
+└─ 传输与安全：Brotli/Gzip 预压缩 · immutable 缓存 + ETag · CSP / nosniff / Permissions-Policy
 独立进程
 └─ MCP Server（mcp-server/，零依赖）：JSON-RPC over stdio 暴露检索取证工具
 ```
@@ -63,8 +66,8 @@ npm run dev                     # http://localhost:5173
 **离线演示**：点击页面右上角「离线演示」，会载入内置示例（含 covered / partial / missing / conflict 四种结论）。除模型调用外，检索与证据链校验走的都是真实代码路径，便于在任意环境复现完整交互。
 
 **多模态录入**：除上传文件 / 粘贴文本外，每个上传面板底部还提供：
-- 🎙 **语音口述**：浏览器原生语音识别（Chrome / Edge），口述任务书或报告要点，实时转写并自动汇入核查；无需密钥、音频不上传。
-- 🖼 **图片识别**：上传报告 / 任务书截图，由服务端视觉模型 OCR 成文字后回流核查链路。需在 `.env.local` 设置 `LLM_VISION=true`，可选用 `LLM_VISION_MODEL` / `LLM_VISION_BASE_URL` 指定视觉模型（未启用时给出明确提示，不影响其他功能）。
+- **语音口述**：浏览器原生语音识别（Chrome / Edge），口述任务书或报告要点，实时转写并自动汇入核查；无需密钥、音频不上传。
+- **图片识别**：上传报告 / 任务书截图（可多选，按页合并），由服务端视觉模型 OCR 成文字后回流同一核查链路。需在 `.env.local` 设置 `LLM_VISION=true`，可选用 `LLM_VISION_MODEL` / `LLM_VISION_BASE_URL` 指定视觉模型（未启用时给出明确提示，不影响其他功能）。
 
 ## 示例材料（上传演示用）
 
@@ -86,13 +89,23 @@ npm run serve                   # 单进程：静态站点 + /api/llm，默认 4
 ## 自检与验证
 
 ```bash
-npm run build                    # TypeScript 严格检查 + 生产构建
+npm run verify                   # lint → 类型检查 → 29 项核心自检 → MCP 冒烟 → 生产构建
+npm run lint                     # ESLint 9（typescript-eslint + react-hooks），0 error / 0 warning
 npm run test:core                # 核心链路 29 项断言：切片 / 检索 / 证据链 / JSON 容错
+npm run test:mcp                 # MCP 协议冒烟：initialize / tools/list / tools/call
 node scripts/e2e-verify.mjs      # 端到端真实核查（需先 npm run serve）：Function Calling 全链路
 node mcp-server/index.mjs        # 启动 MCP Server（stdio），可挂到 Claude Desktop / Cursor
 ```
 
 MCP Server 暴露 `retrieve_evidence` 与 `list_reports` 两个工具，通过标准 JSON-RPC over stdio 通信，零第三方依赖。客户端初始化后调用 `tools/list` 即可发现工具。
+
+## 工程质量与无障碍
+
+- **规范**：TypeScript 严格模式 + ESLint 9（TS 与 React Hooks 规则）+ `verify` 流水线；
+- **性能**：流式输出独立 memo 组件，token 增量不触发列表/原文重绘；入口 gzip 18.4KB，React vendor 独立长缓存，pdf/mammoth 按需加载；服务端 Brotli 预压缩；
+- **无障碍**：skip link、完整标题层级、`aria-expanded/controls`、`aria-live` 播报、`:focus-visible` 焦点环、全部文字对比度 ≥4.5:1、`prefers-reduced-motion`、触摸目标 ≥44px；
+- **响应式**：390 / 820 / 1280 / 1600 四档实测无横向溢出，平板下两份材料并排，移动端矩阵改两行网格；
+- **可靠性**：全局 ErrorBoundary + 错误重试、AbortController 中止、离线演示走同一套真实检索与校验代码路径。
 
 ## 目录结构
 
@@ -100,12 +113,13 @@ MCP Server 暴露 `retrieve_evidence` 与 `list_reports` 两个工具，通过�
 server/         服务端 LLM 代理 + 静态托管（密钥隔离 + tools 透传 + 视觉通道）
 src/lib/        parse 解析/图像OCR · chunk 切片 · retrieve 检索 · agent Function Calling 工作流
                 llm 流式/tools/vision 调用 · multimodal 语音 · export 导出 · sample 示例
-src/components/ UploadPanel · Timeline · SummaryBar · CheckMatrix · ReportViewer
+src/components/ UploadPanel · Timeline · SummaryBar · CheckMatrix · ReportViewer · ErrorBoundary
 src/state/      useChecker（useReducer 业务状态 + 流式节流 + 多模态入口）
-scripts/        selftest.ts 核心链路自检 · e2e-verify.mjs 端到端真实核查
+scripts/        selftest.ts 核心链路自检 · e2e-verify.mjs 端到端真实核查 · mcp-smoke.mjs MCP 冒烟
 mcp-server/     index.mjs 标准 MCP Server（JSON-RPC over stdio，零依赖）
 examples/       示例任务书 · 两份示例实践报告 · 示例使用说明
 docs/           技术文档 Markdown 源文件
+eslint.config.mjs  ESLint 9 flat config
 ```
 
 ## 社会价值与商业潜力
