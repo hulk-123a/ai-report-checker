@@ -1,6 +1,6 @@
 import { useCallback, useReducer, useRef } from 'react';
 import { runCheck, validateResults, type CheckOutput } from '../lib/agent';
-import { buildDoc, parseFile, parseImages } from '../lib/parse';
+import { buildDoc, parseFile, parseImages, parseVideo } from '../lib/parse';
 import { retrieve } from '../lib/retrieve';
 import { isSpeechSupported, startVoiceToText, type VoiceSession } from '../lib/multimodal';
 import {
@@ -173,6 +173,32 @@ export function useChecker() {
     }
   }, []);
 
+  /** 视频模态：时间轴抽帧 → 视觉识别 → 汇入统一核查链路 */
+  const loadVideo = useCallback(async (kind: DocKind, file: File) => {
+    dispatch({
+      type: 'stage',
+      stage: 'parsing',
+      label: `视频抽帧 ${file.name}`,
+      detail: '按时间轴取样关键帧，再交给视觉模型识别',
+    });
+    try {
+      const doc = await parseVideo(file, kind === 'task' ? 't' : 'r', undefined, (done, total) => {
+        if (done < total) {
+          dispatch({ type: 'stage', stage: 'parsing', label: `视频抽帧 ${done}/${total} 帧` });
+        }
+      });
+      dispatch(kind === 'task' ? { type: 'setTask', doc } : { type: 'setReport', doc });
+      dispatch({
+        type: 'stage',
+        stage: 'idle',
+        label: `${file.name} 视频识别完成`,
+        detail: `抽帧识别 ${doc.text.length} 字符 / ${doc.chunks.length} 个片段`,
+      });
+    } catch (error) {
+      dispatch({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+    }
+  }, []);
+
   const voiceSessionRef = useRef<VoiceSession | null>(null);
 
   /** 语音模态：浏览器端语音识别，识别完成自动汇入对应文档（与文本/图像同一链路） */
@@ -303,6 +329,7 @@ export function useChecker() {
     loadFile,
     loadText,
     loadImages,
+    loadVideo,
     toggleVoice,
     run,
     cancel,

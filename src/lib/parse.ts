@@ -3,6 +3,7 @@ import type { DocSource, ParsedDoc } from '../types';
 import { chunkText } from './chunk';
 import { callLlmText, fileToDataUrl, type ChatMessage } from './llm';
 import { IMAGE_OCR_PROMPT } from './multimodal';
+import { extractFrames, formatTime, VIDEO_OCR_PROMPT } from './video';
 
 function normalize(raw: string): string {
   return raw
@@ -111,4 +112,51 @@ export async function parseImages(
     files.length > 1 ? `截图 ×${files.length} · 图像OCR` : `${files[0].name} · 图像OCR`;
   const doc = buildDoc(name, parts.join('\n\n'), prefix, 'image');
   return doc;
+}
+
+const VIDEO_EXTS = ['mp4', 'webm', 'mov', 'm4v', 'ogv'];
+
+/**
+ * 视频模态：时间轴抽帧 → 视觉模型识别画面文字 → 汇总为一份文档。
+ *
+ * 抽帧在浏览器端 canvas 完成，视频不上传服务器，只发送 6 张压缩后的关键帧；
+ * 识别结果按「时间点」分段，与图像 OCR 的「分页」段落结构保持一致，
+ * 使后续切片与检索无需为视频单独分支。
+ */
+export async function parseVideo(
+  file: File,
+  prefix: string,
+  signal?: AbortSignal,
+  onProgress?: (done: number, total: number) => void,
+): Promise<ParsedDoc> {
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (!VIDEO_EXTS.includes(ext)) {
+    throw new Error('视频仅支持 MP4 / WebM / MOV / M4V / OGV');
+  }
+
+  const frames = await extractFrames(file, 6, signal, onProgress);
+  onProgress?.(frames.length, frames.length);
+
+  const messages: ChatMessage[] = [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: `${VIDEO_OCR_PROMPT}\n\n本次共 ${frames.length} 帧，时间点：${frames
+          .map((frame) => `${formatTime(frame.time)}`)
+          .join('、')}` },
+        ...frames.map((frame) => ({
+          type: 'image_url' as const,
+          image_url: { url: frame.dataUrl, detail: 'high' as const },
+        })),
+      ],
+    },
+  ];
+
+  const raw = await callLlmText(messages, { vision: true, maxTokens: 4096, temperature: 0, signal });
+  if (normalize(raw).length < 30) {
+    throw new Error('视频画面未能识别出足够文字，请确认录制的是文档/界面文字画面');
+  }
+
+  const header = `【视频抽帧识别 · ${file.name} · 共 ${frames.length} 帧】`;
+  return buildDoc(`${file.name} · 视频抽帧`, `${header}\n${normalize(raw)}`, prefix, 'video');
 }

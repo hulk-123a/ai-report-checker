@@ -12,6 +12,7 @@ import {
   SAMPLE_REQUIREMENTS,
   SAMPLE_TASK_TEXT,
 } from '../src/lib/sample';
+import { formatTime, planFrameTimes } from '../src/lib/video';
 import type { ParsedDoc } from '../src/types';
 
 let passed = 0;
@@ -64,5 +65,14 @@ assert(parseJsonArray('[{"id":"Q1"}]').length === 1, '纯 JSON 数组');
 assert(parseJsonArray('```json\n[{"id":"Q1"},{"id":"Q2"}]\n```').length === 2, '带 Markdown 代码块');
 assert(parseJsonArray('模型输出如下：[{"id":"Q1"}] 以上').length === 1, '带前后缀文本');
 assert(parseJsonArray('{"items":[{"id":"Q1"}]}').length === 1, '对象包裹数组');
+
+console.log('\n[5] 视频抽帧时间轴');
+const times = planFrameTimes(120, 6);
+assert(times.length === 6, '120 秒视频抽 6 帧');
+assert(times[0] === 10 && times[5] === 110, '取每段中间时刻，避开片头片尾');
+assert(times.every((time, index) => index === 0 || time > times[index - 1]), '时间点严格递增');
+assert(planFrameTimes(10, 99).length === 12, '抽帧数上限 12，避免请求体过大');
+assert(planFrameTimes(0, 6).length === 0 && planFrameTimes(Number.NaN, 6).length === 0, '异常时长返回空数组');
+assert(formatTime(65) === '01:05', '时间点格式化为 mm:ss');
 
 console.log(`\n全部通过：${passed} 项断言\n`);

@@ -5,11 +5,22 @@
 
 面向高校实训教学中一个高频但没人认真做的痛点：老师发下任务书，学生写完报告，双方都难以快速确认「有没有漏项、有没有和任务书打架」。本项目用 AI Agent 把这个过程变成可解释、可追溯、可导出的核查矩阵。
 
+![核查结果界面](docs/screenshots/02-result.jpg)
+
+<details>
+<summary>查看初始界面与移动端截图</summary>
+
+| 初始界面（四模态录入） | 移动端（390px 单栏） |
+| --- | --- |
+| ![初始界面](docs/screenshots/01-empty.jpg) | ![移动端](docs/screenshots/03-mobile.jpg) |
+
+</details>
+
 ## 为什么这个选题对齐评分表
 
 | 评分维度 | 权重 | 本项目对应实现 |
 | --- | --- | --- |
-| AI 技术深度 | 35% | **Function Calling 工具调用闭环**（模型自主决定检索意图并真实执行 BM25）+ 标准 **MCP Server** + 三模态（文本 / 图像 OCR / 语音）统一链路 + BM25 检索增强 + 结构化 Prompt + SSE 流式 + 证据链硬校验与防幻觉兜底 |
+| AI 技术深度 | 35% | **Function Calling 工具调用闭环**（模型自主决定检索意图并真实执行 BM25）+ 标准 **MCP Server** + 四模态（文本 / 图像 OCR / 语音 / 视频抽帧）统一链路 + BM25 检索增强 + 结构化 Prompt + SSE 流式 + 证据链硬校验与防幻觉兜底 |
 | 创新性 | 25% | 选题创新（教学材料合规核查，非通用问答）；方案创新（引用反查片段 id 杜绝编造定位、可标准化输出的 MCP 工具）；交互创新（双栏对照 + 证据回跳原文 + 思考过程可视化 + 语音/截图录入） |
 | 前端工程质量 | 10% | React 18 + TypeScript 严格模式 + ESLint 9 零告警、组件化 + useReducer、memo 隔离流式重渲染、PDF/DOCX 按需分包、Brotli + immutable 缓存、WCAG 2.1 AA 语义与键盘支持、4 档响应式 |
 | 实用性 | 10% | 真实实训场景，可覆盖课程设计、毕业设计、实习报告；导出 Markdown 核查报告可直接交老师 |
@@ -20,7 +31,7 @@
 
 ```
 浏览器（核心）
-├─ 多模态输入：文本 PDF/DOCX/TXT/MD · 图像截图 OCR · 语音口述（Web Speech API）
+├─ 多模态输入：文本 PDF/DOCX/TXT/MD · 图像截图 OCR · 语音口述（Web Speech API）· 视频抽帧识别
 ├─ 章节感知切片：保留章节标题 + 原文偏移
 ├─ 检索增强：BM25 + 中文二元字组 + 章节标题加权（纯前端，零外部依赖）
 ├─ Function Calling Agent：① 拆解要求 ② 模型调用 retrieve_evidence 工具取证 ③ 逐条判定
@@ -89,9 +100,9 @@ npm run serve                   # 单进程：静态站点 + /api/llm，默认 4
 ## 自检与验证
 
 ```bash
-npm run verify                   # lint → 类型检查 → 29 项核心自检 → MCP 冒烟 → 生产构建
+npm run verify                   # lint → 类型检查 → 35 项核心自检 → MCP 冒烟 → 生产构建
 npm run lint                     # ESLint 9（typescript-eslint + react-hooks），0 error / 0 warning
-npm run test:core                # 核心链路 29 项断言：切片 / 检索 / 证据链 / JSON 容错
+npm run test:core                # 核心链路 35 项断言：切片 / 检索 / 证据链 / JSON 容错 / 视频抽帧时间轴
 npm run test:mcp                 # MCP 协议冒烟：initialize / tools/list / tools/call
 node scripts/e2e-verify.mjs      # 端到端真实核查（需先 npm run serve）：Function Calling 全链路
 node mcp-server/index.mjs        # 启动 MCP Server（stdio），可挂到 Claude Desktop / Cursor
@@ -111,14 +122,14 @@ MCP Server 暴露 `retrieve_evidence` 与 `list_reports` 两个工具，通过�
 
 ```
 server/         服务端 LLM 代理 + 静态托管（密钥隔离 + tools 透传 + 视觉通道）
-src/lib/        parse 解析/图像OCR · chunk 切片 · retrieve 检索 · agent Function Calling 工作流
+src/lib/        parse 解析/图像OCR · video 视频抽帧 · chunk 切片 · retrieve 检索 · agent Function Calling 工作流
                 llm 流式/tools/vision 调用 · multimodal 语音 · export 导出 · sample 示例
 src/components/ UploadPanel · Timeline · SummaryBar · CheckMatrix · ReportViewer · ErrorBoundary
 src/state/      useChecker（useReducer 业务状态 + 流式节流 + 多模态入口）
 scripts/        selftest.ts 核心链路自检 · e2e-verify.mjs 端到端真实核查 · mcp-smoke.mjs MCP 冒烟
 mcp-server/     index.mjs 标准 MCP Server（JSON-RPC over stdio，零依赖）
 examples/       示例任务书 · 两份示例实践报告 · 示例使用说明
-docs/           技术文档 Markdown 源文件
+docs/           技术文档 Markdown 源文件 · screenshots 界面截图
 eslint.config.mjs  ESLint 9 flat config
 ```
 

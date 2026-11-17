@@ -1,7 +1,7 @@
 export type DocKind = 'task' | 'report';
 
 /** 文档来源模态：用于在多模态融合时标注证据出处 */
-export type DocSource = 'file' | 'text' | 'image' | 'voice';
+export type DocSource = 'file' | 'text' | 'image' | 'voice' | 'video';
 
 /** 报告被切分后的最小检索单元，start/end 用于原文定位高亮 */
 export interface DocChunk {

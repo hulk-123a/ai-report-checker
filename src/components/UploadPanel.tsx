@@ -9,6 +9,7 @@ interface Props {
   disabled: boolean;
   onFile: (file: File) => void;
   onImages: (files: File[]) => void;
+  onVideo: (file: File) => void;
   onText: (text: string) => void;
   onVoice: () => void;
   listening: boolean;
@@ -17,12 +18,14 @@ interface Props {
 }
 
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp'];
+const VIDEO_EXTS = ['mp4', 'webm', 'mov', 'm4v', 'ogv'];
 
 const SOURCE_LABEL: Record<DocSource, string> = {
   file: '文件解析',
   text: '粘贴文本',
   image: '截图 OCR',
   voice: '语音转写',
+  video: '视频抽帧',
 };
 
 export function UploadPanel({
@@ -33,6 +36,7 @@ export function UploadPanel({
   disabled,
   onFile,
   onImages,
+  onVideo,
   onText,
   onVoice,
   listening,
@@ -41,6 +45,7 @@ export function UploadPanel({
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -49,7 +54,8 @@ export function UploadPanel({
   const helpId = `${uid}-help`;
   const pasteId = `${uid}-paste`;
 
-  const accept = '.pdf,.docx,.txt,.md,.markdown,.png,.jpg,.jpeg,.webp,.bmp';
+  const accept =
+    '.pdf,.docx,.txt,.md,.markdown,.png,.jpg,.jpeg,.webp,.bmp,.mp4,.webm,.mov,.m4v,.ogv';
   const prefix = kind === 'task' ? '任务书' : '报告';
 
   // 语音听写过程中，把实时转写显示在粘贴草稿框，便于用户直观看到多模态输入
@@ -60,6 +66,7 @@ export function UploadPanel({
   const handleFile = (file: File) => {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     if (IMAGE_EXTS.includes(ext)) onImages([file]);
+    else if (VIDEO_EXTS.includes(ext)) onVideo(file);
     else onFile(file);
   };
 
@@ -116,7 +123,7 @@ export function UploadPanel({
             ? `${doc.text.length} 字符 · ${doc.chunks.length} 个可检索片段${
                 doc.source ? ` · 来源：${SOURCE_LABEL[doc.source]}` : ''
               }`
-            : '支持 PDF / DOCX / TXT / MD · 图片截图（OCR）'}
+            : '支持 PDF / DOCX / TXT / MD · 截图 OCR · 视频抽帧'}
         </small>
       </div>
 
@@ -146,6 +153,19 @@ export function UploadPanel({
         }}
       />
 
+      <input
+        ref={videoRef}
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime,video/x-m4v,video/ogg"
+        hidden
+        aria-label={`选择${prefix}视频，按时间轴抽帧识别`}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) onVideo(file);
+          event.target.value = '';
+        }}
+      />
+
       <div className="multimodal-bar">
         <button
           type="button"
@@ -169,6 +189,15 @@ export function UploadPanel({
         </button>
         <button
           type="button"
+          className="mm-btn"
+          onClick={() => !disabled && videoRef.current?.click()}
+          disabled={disabled}
+          title="上传录屏视频，按时间轴抽 6 帧交视觉模型识别"
+        >
+          视频抽帧
+        </button>
+        <button
+          type="button"
           className="link-btn"
           onClick={() => setPasteOpen((value) => !value)}
           aria-expanded={pasteOpen}
@@ -178,7 +207,7 @@ export function UploadPanel({
         </button>
       </div>
 
-      {!speechSupported && <small className="mm-hint">语音识别需 Chrome / Edge；图片识别需在服务端启用视觉模型。</small>}
+      {!speechSupported && <small className="mm-hint">语音识别需 Chrome / Edge；图片与视频识别需在服务端启用视觉模型（LLM_VISION=true）。</small>}
 
       {pasteOpen && (
         <div className="paste-box" id={pasteId}>

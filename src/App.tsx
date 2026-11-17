@@ -9,7 +9,19 @@ import { isSpeechSupported } from './lib/multimodal';
 import { useChecker } from './state/useChecker';
 
 export default function App() {
-  const { state, loadFile, loadText, loadImages, toggleVoice, run, cancel, loadDemo, reset, busy } =
+  const {
+    state,
+    loadFile,
+    loadText,
+    loadImages,
+    loadVideo,
+    toggleVoice,
+    run,
+    cancel,
+    loadDemo,
+    reset,
+    busy,
+  } =
     useChecker();
   const speechSupported = useMemo(() => isSpeechSupported(), []);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -70,6 +82,10 @@ export default function App() {
   const handleImages = useCallback(
     (kind: 'task' | 'report', files: File[]) => loadImages(kind, files),
     [loadImages],
+  );
+  const handleVideo = useCallback(
+    (kind: 'task' | 'report', file: File) => loadVideo(kind, file),
+    [loadVideo],
   );
   const handleText = useCallback(
     (kind: 'task' | 'report', text: string, name: string) => loadText(kind, text, name),
@@ -159,6 +175,7 @@ export default function App() {
             disabled={busy}
             onFile={(file) => handleFile('task', file)}
             onImages={(files) => handleImages('task', files)}
+            onVideo={(file) => handleVideo('task', file)}
             onText={(text) => handleText('task', text, '粘贴的任务书.txt')}
             onVoice={() => toggleVoice('task')}
             listening={state.listening && state.voiceDraft !== ''}
@@ -173,6 +190,7 @@ export default function App() {
             disabled={busy}
             onFile={(file) => handleFile('report', file)}
             onImages={(files) => handleImages('report', files)}
+            onVideo={(file) => handleVideo('report', file)}
             onText={(text) => handleText('report', text, '粘贴的实践报告.txt')}
             onVoice={() => toggleVoice('report')}
             listening={state.listening && state.voiceDraft !== ''}
@@ -213,7 +231,7 @@ export default function App() {
               <ol>
                 <li>
                   <span aria-hidden="true">1</span>
-                  上传任务书与实践报告：支持 PDF / DOCX / TXT / MD，也支持图片截图 OCR、语音口述
+                  上传任务书与实践报告：支持 PDF / DOCX / TXT / MD，也支持截图 OCR、语音口述、视频抽帧
                 </li>
                 <li>
                   <span aria-hidden="true">2</span>

@@ -10,7 +10,8 @@ import reactHooks from 'eslint-plugin-react-hooks';
  * - 浏览器 / Node 两套全局环境分别声明
  */
 export default tseslint.config(
-  { ignores: ['dist/**', 'node_modules/**', 'coverage/**'] },
+  // 以 _ 开头的文件是本地临时验证脚本，不参与代码规范检查与提交
+  { ignores: ['dist/**', 'node_modules/**', 'coverage/**', '_*.mjs', '_*.ts'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
