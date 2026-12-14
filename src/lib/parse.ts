@@ -24,6 +24,52 @@ export function buildDoc(
   return { name, text, chunks: chunkText(text, prefix), source };
 }
 
+type PdfTextItem = { str: string; transform: number[]; width?: number; height?: number };
+
+/**
+ * 把 PDF 的文本项还原成「行 / 段落」结构。
+ *
+ * pdf.js 只给出每段文字的字形、横坐标与基线纵坐标，直接拼接会丢掉全部换行，
+ * 整份 PDF 变成一大段——章节标题无法识别，切片退化为一段，检索质量随之下降。
+ * 这里按纵坐标聚类还原行、按行距还原段落，使 PDF 与 DOCX 走同一条章节感知切片链路。
+ */
+function itemsToText(items: PdfTextItem[]): string {
+  type Line = { y: number; h: number; text: string; xEnd: number };
+  const lines: Line[] = [];
+
+  for (const item of items) {
+    const str = item.str;
+    if (!str || !str.trim()) continue;
+    const y = item.transform[5] ?? 0;
+    const h = Math.abs(item.height || item.transform[3] || 10);
+    const x = item.transform[4] ?? 0;
+    const width = item.width ?? 0;
+    const last = lines[lines.length - 1];
+
+    // 纵坐标接近 → 同一行；横向间距明显大于字宽 → 中缝补空格
+    if (last && Math.abs(last.y - y) <= Math.max(h, last.h) * 0.5) {
+      last.text += `${x - last.xEnd > Math.max(h, last.h) * 0.35 ? ' ' : ''}${str}`;
+      last.xEnd = x + width;
+    } else {
+      lines.push({ y, h, text: str, xEnd: x + width });
+    }
+  }
+
+  let text = '';
+  lines.forEach((line, index) => {
+    if (index > 0) {
+      const prev = lines[index - 1];
+      const lineGap = Math.abs(prev.y - line.y);
+      // 行距明显大于一个行高 → 视为段落分隔
+      text += lineGap > Math.max(prev.h, line.h) * 1.55 ? '\n\n' : '\n';
+    }
+    text += line.text.replace(/\s+/g, ' ').trim();
+  });
+  // 中文排版中逐字定位会带上伪空格（如「全 局 状 态」），仅清理汉字与中文标点之间的空格
+  const CJK = '\\u4e00-\\u9fa5\\u3000-\\u303f\\uff00-\\uffef';
+  return text.replace(new RegExp(`(?<=[${CJK}])[ \\t\\u00a0]+(?=[${CJK}])`, 'g'), '');
+}
+
 async function readPdf(file: File): Promise<string> {
   // 动态导入：pdf.js 体积较大，只在真正上传 PDF 时才加载
   const pdfjs = await import('pdfjs-dist');
@@ -33,7 +79,8 @@ async function readPdf(file: File): Promise<string> {
   for (let pageNo = 1; pageNo <= doc.numPages; pageNo += 1) {
     const page = await doc.getPage(pageNo);
     const content = await page.getTextContent();
-    pages.push(content.items.map((item) => ('str' in item ? item.str : '')).join(' '));
+    const items = content.items.filter((item): item is typeof item & PdfTextItem => 'str' in item);
+    pages.push(itemsToText(items));
   }
   return pages.join('\n\n');
 }

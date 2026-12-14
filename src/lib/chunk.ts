@@ -36,6 +36,13 @@ export function chunkText(text: string, prefix: string): DocChunk[] {
     if (isHeading) {
       flush();
       heading = trimmed.replace(/^#+\s*/, '');
+      if (buffer.length === 0) start = cursor;
+      cursor += line.length + 1;
+      // 标题只记在 heading 上；仅当该行标题之后紧跟成句正文时才保留正文，
+      // 否则「一、需求分析」这类纯标题会与 heading 重复展示一次
+      const rest = trimmed.replace(HEADING_RE, '').trim();
+      if (rest.length >= 16 || /[。！？；]/.test(rest)) buffer.push(rest);
+      continue;
     }
     if (buffer.length === 0) start = cursor;
     buffer.push(line);
