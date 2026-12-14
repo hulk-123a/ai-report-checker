@@ -1,28 +1,10 @@
 import type { DocChunk } from '../types';
+import { tokenize, type Hit } from './text';
+import { retrieveVector } from './vector';
 
-export interface Hit {
-  chunk: DocChunk;
-  score: number;
-}
-
-const STOP_WORDS = new Set(
-  '的 了 和 与 或 在 是 有 对 中 为 以 及 等 并 也 上 下 这 那 其 之 可 要 应 需 一个 进行 内容 要求 相关 我们 使用'.split(' '),
-);
-
-/** 中文按二元字组切分，英文/数字按词切分；无需分词库，纯前端零依赖 */
-export function tokenize(text: string): string[] {
-  const segments = text.toLowerCase().match(/[\u4e00-\u9fa5]+|[a-z0-9_]{2,}/g) ?? [];
-  const tokens: string[] = [];
-  for (const segment of segments) {
-    if (/^[\u4e00-\u9fa5]+$/.test(segment)) {
-      if (segment.length === 1) tokens.push(segment);
-      for (let i = 0; i < segment.length - 1; i += 1) tokens.push(segment.slice(i, i + 2));
-    } else {
-      tokens.push(segment);
-    }
-  }
-  return tokens.filter((token) => !STOP_WORDS.has(token));
-}
+// 分词与命中类型下沉到 text.ts，此处转出保持既有引用路径可用
+export { tokenize };
+export type { Hit };
 
 /**
  * 轻量检索增强：BM25 + 章节标题加权。
@@ -75,36 +57,83 @@ export interface HybridHit extends Hit {
   fused: number;
   /** 该片段在单路 BM25 下的最佳得分 */
   best: number;
-  /** 命中该片段的查询路数 */
+  /** 命中该片段的查询路数（含向量路） */
   routes: number;
+  /** 该片段的向量余弦分（×10 缩放），0 表示未被向量路召回 */
+  vector: number;
 }
 
 const RRF_K = 60;
 
 /**
- * 混合检索：把一个核查项拆成多路查询（意图句 / 要求标题 / 任务书原句 / 各关键词），
- * 每路各自跑 BM25，再用 RRF（Reciprocal Rank Fusion）融合排名。
- *
- * 为什么这样做：单条查询把十几个词拼在一起时，BM25 的 idf 会被高频词稀释，
- * 短关键词的精确命中反而被长句淹没；拆成多路后，短查询负责精准命中、
- * 意图句负责语义召回，融合后召回率明显高于单路。整个过程仍在本地完成，
- * 不引入向量库与 embedding 接口，检索结果依旧逐条可解释。
+ * 向量路的 RRF 权重：低于 BM25 各路。
+ * 实测依据（scripts/retrieval-eval.mjs）：纯向量路单独用只有 60% 的 query 召回，
+ * 明显弱于 BM25 的 80%，若与 BM25 等权融合，它的噪声会把正确片段挤出 top-4
+ * （实测「章节结构」一条由命中变漏召）。降权后它只在 BM25 漏掉的改写表述上补位。
  */
-export function retrieveHybrid(queries: string[], chunks: DocChunk[], topK = 4): HybridHit[] {
+const VECTOR_WEIGHT = 0.45;
+
+export interface HybridOptions {
+  /** 是否启用向量召回（默认开启；关闭后等价于纯 BM25 多路，用于对比实验） */
+  vector?: boolean;
+  /** 自定义向量路权重，默认 VECTOR_WEIGHT */
+  vectorWeight?: number;
+}
+
+/**
+ * 混合检索：把一个核查项拆成多路查询（意图句 / 要求标题 / 任务书原句 / 各关键词 / 模型改写），
+ * 每路各跑一遍 BM25，再加一路**向量余弦召回**，统一用 RRF（Reciprocal Rank Fusion）融合排名。
+ *
+ * 为什么这样叠：
+ * - 单条长查询会把 BM25 的 idf 稀释掉，短关键词的精确命中反而被淹没 → 拆路；
+ * - BM25 只认字面重合，报告换个说法就召不回来，而余弦比的是向量方向、对长度不敏感，
+ *   正好用整段查询去判断「讲的是不是同一件事」→ 加向量路；
+ * - RRF 只看名次不看分值，天然规避 BM25 分与余弦分量纲不同、无法直接相加的问题。
+ * 全部在浏览器本地完成，不引入向量库与外部 embedding 接口，检索过程依旧逐条可解释。
+ */
+export function retrieveHybrid(
+  queries: string[],
+  chunks: DocChunk[],
+  topK = 4,
+  options: HybridOptions = {},
+): HybridHit[] {
   const routes = [...new Set(queries.map((query) => query.trim()).filter((query) => query.length > 0))];
   if (routes.length === 0 || chunks.length === 0) return [];
 
-  const fusedMap = new Map<string, { chunk: DocChunk; fused: number; best: number; routes: number }>();
-  for (const query of routes) {
-    // 每路多取一些候选，融合后才有排序空间
-    const hits = retrieve(query, chunks, Math.max(topK * 3, 8));
+  const fusedMap = new Map<
+    string,
+    { chunk: DocChunk; fused: number; best: number; routes: number; vector: number }
+  >();
+  const accumulate = (hits: Hit[], isVector: boolean, weight = 1) => {
     hits.forEach((hit, rank) => {
-      const entry = fusedMap.get(hit.chunk.id) ?? { chunk: hit.chunk, fused: 0, best: 0, routes: 0 };
-      entry.fused += 1 / (RRF_K + rank + 1);
-      entry.best = Math.max(entry.best, hit.score);
+      const entry = fusedMap.get(hit.chunk.id) ?? {
+        chunk: hit.chunk,
+        fused: 0,
+        best: 0,
+        routes: 0,
+        vector: 0,
+      };
+      entry.fused += weight / (RRF_K + rank + 1);
       entry.routes += 1;
+      if (isVector) entry.vector = Math.max(entry.vector, hit.score);
+      else entry.best = Math.max(entry.best, hit.score);
       fusedMap.set(hit.chunk.id, entry);
     });
+  };
+
+  const candidateDepth = Math.max(topK * 3, 8);
+  for (const query of routes) {
+    // 每路多取一些候选，融合后才有排序空间
+    accumulate(retrieve(query, chunks, candidateDepth), false);
+  }
+
+  // 向量路用整段查询：语义比较看重完整意图，切碎反而丢失上下文；权重下调，只在 BM25 漏召时补位
+  if (options.vector !== false) {
+    accumulate(
+      retrieveVector(routes.join(' '), chunks, candidateDepth),
+      true,
+      options.vectorWeight ?? VECTOR_WEIGHT,
+    );
   }
 
   return [...fusedMap.values()]
@@ -117,6 +146,7 @@ export function retrieveHybrid(queries: string[], chunks: DocChunk[], topK = 4):
       fused: Number(entry.fused.toFixed(4)),
       best: Number(entry.best.toFixed(2)),
       routes: entry.routes,
+      vector: Number(entry.vector.toFixed(2)),
     }));
 }
 

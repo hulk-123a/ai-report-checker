@@ -4,8 +4,9 @@
  * 运行：npm run test:core
  */
 import { parseJsonArray, validateResults } from '../src/lib/agent';
+import { buildRectifyMarkdown } from '../src/lib/export';
 import { chunkText } from '../src/lib/chunk';
-import { retrieve } from '../src/lib/retrieve';
+import { retrieve, retrieveHybrid } from '../src/lib/retrieve';
 import {
   SAMPLE_RAW_RESULTS,
   SAMPLE_REPORT_TEXT,
@@ -13,6 +14,7 @@ import {
   SAMPLE_TASK_TEXT,
 } from '../src/lib/sample';
 import { formatTime, planFrameTimes } from '../src/lib/video';
+import { normalizeTerm, retrieveVector } from '../src/lib/vector';
 import type { ParsedDoc } from '../src/types';
 
 let passed = 0;
@@ -74,5 +76,44 @@ assert(times.every((time, index) => index === 0 || time > times[index - 1]), '�
 assert(planFrameTimes(10, 99).length === 12, '抽帧数上限 12，避免请求体过大');
 assert(planFrameTimes(0, 6).length === 0 && planFrameTimes(Number.NaN, 6).length === 0, '异常时长返回空数组');
 assert(formatTime(65) === '01:05', '时间点格式化为 mm:ss');
+
+
+console.log('\n[6] 向量召回（第三路）');
+assert(normalizeTerm('组件化') === '组件', '同义词映射：组件化 → 组件');
+assert(normalizeTerm('单元测试') === '测试', '同义词映射：单元测试 → 测试');
+assert(normalizeTerm('实现组件') === '组件', '去前缀：实现组件 → 组件');
+assert(normalizeTerm('响应式') === '适配', '同义词映射：响应式 → 适配');
+const vecHits = retrieveVector('组件目录按页面与业务分层', report.chunks, 4);
+assert(vecHits.length > 0, `向量路召回 ${vecHits.length} 个片段`);
+assert(
+  vecHits.every((hit, i) => i === 0 || hit.score <= vecHits[i - 1].score),
+  '向量命中按余弦分降序',
+);
+assert(vecHits.every((hit) => report.chunks.some((chunk) => chunk.id === hit.chunk.id)), '向量命中均来自真实片段');
+const hybridOn = retrieveHybrid(['组件目录分层', 'views components stores'], report.chunks, 4);
+const hybridOff = retrieveHybrid(['组件目录分层', 'views components stores'], report.chunks, 4, { vector: false });
+assert(hybridOn.length > 0 && hybridOff.length > 0, '向量开 / 关两种模式均能召回');
+assert(hybridOn.every((hit) => typeof hit.vector === 'number'), '开启时返回向量分字段');
+assert(hybridOff.every((hit) => hit.vector === 0), '关闭时向量分恒为 0');
+
+console.log('\n[7] 整改清单导出');
+const demoResults = validateResults(SAMPLE_RAW_RESULTS, SAMPLE_REQUIREMENTS, report);
+const pendingIds = demoResults.filter((r) => r.status !== 'covered').map((r) => r.id);
+assert(pendingIds.length > 0, `示例材料有 ${pendingIds.length} 条待整改`);
+const rectifyAll = buildRectifyMarkdown(task, report, SAMPLE_REQUIREMENTS, demoResults, pendingIds);
+assert(rectifyAll.includes('# 整改清单'), '清单含标题');
+assert(rectifyAll.includes(`待整改：${pendingIds.length} 条`), '清单统计与实际待整改数一致');
+const conflictIdx = rectifyAll.indexOf('## 存在矛盾');
+const missingIdx = rectifyAll.indexOf('## 缺失');
+const partialIdx = rectifyAll.indexOf('## 部分满足');
+assert(
+  (conflictIdx === -1 || conflictIdx < missingIdx) && (missingIdx === -1 || missingIdx < partialIdx),
+  '分组顺序为 矛盾 → 缺失 → 部分满足',
+);
+assert(!rectifyAll.includes('已覆盖（'), '已覆盖项不进入整改清单');
+const rectifyOne = buildRectifyMarkdown(task, report, SAMPLE_REQUIREMENTS, demoResults, [pendingIds[0]]);
+assert(rectifyOne.includes('待整改：1 条'), '只勾选一条时清单仅含该条');
+const rectifyEmpty = buildRectifyMarkdown(task, report, SAMPLE_REQUIREMENTS, demoResults, []);
+assert(rectifyEmpty.includes('本次没有需要整改的条目'), '未勾选时给出明确空态文案');
 
 console.log(`\n全部通过：${passed} 项断言\n`);

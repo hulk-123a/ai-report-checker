@@ -68,3 +68,62 @@ export function downloadText(filename: string, content: string): void {
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** 同一状态内的展示顺序：先矛盾（最严重）、再缺失、再部分满足 */
+const RECTIFY_ORDER: CheckStatus[] = ['conflict', 'missing', 'partial'];
+
+/**
+ * 整改清单：把「逐条结论」重排成「按严重程度分组的待办事项」。
+ * 与核查报告的差别在于视角——报告回答「哪里不合格」，清单回答「先改什么」，
+ * 因此只保留非已覆盖项，并把建议放在最显眼的位置。
+ */
+export function buildRectifyMarkdown(
+  task: ParsedDoc,
+  report: ParsedDoc,
+  requirements: Requirement[],
+  results: CheckResult[],
+  selectedIds: string[],
+): string {
+  const selected = new Set(selectedIds);
+  const pending = results.filter((result) => result.status !== 'covered' && selected.has(result.id));
+  const counts = { covered: 0, partial: 0, missing: 0, conflict: 0 };
+  for (const result of pending) counts[result.status] += 1;
+
+  const lines: string[] = [
+    '# 整改清单',
+    '',
+    `- 任务书：${task.name}`,
+    `- 实践报告：${report.name}`,
+    `- 生成时间：${new Date().toLocaleString('zh-CN')}`,
+    `- 待整改：${pending.length} 条（存在矛盾 ${counts.conflict} / 缺失 ${counts.missing} / 部分满足 ${counts.partial}）`,
+    '',
+    '> 按严重程度排序，建议自上而下逐条处理；勾选状态不影响导出顺序。',
+    '',
+  ];
+
+  if (pending.length === 0) {
+    lines.push('本次没有需要整改的条目。', '');
+  }
+
+  for (const status of RECTIFY_ORDER) {
+    const group = pending.filter((result) => result.status === status);
+    if (group.length === 0) continue;
+    lines.push(`## ${STATUS_META[status].label}（${group.length} 条）`, '');
+    for (const result of group) {
+      const requirement = requirements.find((item) => item.id === result.id);
+      lines.push(`### [ ] ${result.id}　${requirement?.title ?? '未命名要求'}`);
+      lines.push('');
+      if (requirement) lines.push(`- **任务书要求**：${requirement.requirement}`);
+      lines.push(`- **判定理由**：${result.reason}`);
+      lines.push(`- **整改建议**：${result.suggestion}`);
+      if (result.needsReview) lines.push('- **需人工确认**：置信度偏低、结论矛盾或缺少可引用证据');
+      if (result.evidence.length) {
+        lines.push(`- **当前证据**：${result.evidence.map((item) => `[${item.chunkId}]`).join(' ')}`);
+      }
+      lines.push('');
+    }
+  }
+
+  lines.push('---', '', '由「核查镜 · 实训材料一致性核查 Agent」生成');
+  return lines.join('\n');
+}

@@ -5,9 +5,11 @@ interface Props {
   doc: ParsedDoc | null;
   highlightIds: string[];
   jump: { id: string; seq: number } | null;
+  /** 未被任何结论引用的片段：标灰提示「这段报告没被用上」，与高亮形成双向对照 */
+  uncitedIds: string[];
 }
 
-export const ReportViewer = memo(function ReportViewer({ doc, highlightIds, jump }: Props) {
+export const ReportViewer = memo(function ReportViewer({ doc, highlightIds, jump, uncitedIds }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -37,21 +39,25 @@ export const ReportViewer = memo(function ReportViewer({ doc, highlightIds, jump
             上传实践报告后，这里按章节展示原文；点击左侧证据引用会自动滚动并高亮对应段落。
           </p>
         ) : (
-          doc.chunks.map((chunk) => (
-            <article
-              key={chunk.id}
-              data-chunk-id={chunk.id}
-              tabIndex={-1}
-              className={`report-chunk ${highlightIds.includes(chunk.id) ? 'is-highlight' : ''}`}
-              aria-label={`${chunk.id} ${chunk.heading}`}
-            >
-              <div className="chunk-meta">
-                <span>{chunk.id}</span>
-                <span>{chunk.heading}</span>
-              </div>
-              <p>{chunk.text}</p>
-            </article>
-          ))
+          doc.chunks.map((chunk) => {
+            const highlighted = highlightIds.includes(chunk.id);
+            const uncited = !highlighted && uncitedIds.includes(chunk.id);
+            return (
+              <article
+                key={chunk.id}
+                data-chunk-id={chunk.id}
+                tabIndex={-1}
+                className={`report-chunk ${highlighted ? 'is-highlight' : ''} ${uncited ? 'is-uncited' : ''}`}
+                aria-label={`${chunk.id} ${chunk.heading}${uncited ? '（未被任何结论引用）' : ''}`}
+              >
+                <div className="chunk-meta">
+                  <span>{chunk.id}</span>
+                  <span>{chunk.heading}</span>
+                </div>
+                <p>{chunk.text}</p>
+              </article>
+            );
+          })
         )}
       </div>
     </section>

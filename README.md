@@ -33,12 +33,13 @@
 浏览器（核心）
 ├─ 多模态输入：文本 PDF/DOCX/TXT/MD · 图像截图 OCR · 语音口述（Web Speech API）· 视频抽帧识别
 ├─ 章节感知切片：保留章节标题 + 原文偏移
-├─ 检索增强：BM25 内核 + 多路召回 + RRF 融合 + 模型查询扩展（纯前端，零外部依赖）
+├─ 检索增强：BM25 内核 + 多路召回 + 向量余弦第三路 + RRF 融合 + 模型查询扩展（纯前端，零外部依赖）
 ├─ Function Calling Agent：① 拆解要求 ② 模型调用 retrieve_evidence 工具取证 ③ 逐条判定
 ├─ 结果硬校验：引用必须真实存在于报告，否则丢弃；无证据不得判「已覆盖」
 ├─ 低置信度兜底：置信度 <0.45 / 矛盾 / 无证据 → 自动标记「建议人工复核」
-├─ 交互：双栏对照 / 核查矩阵 / 流式时间线 / 证据回跳 / 导出 / 快捷键
-└─ 工程质量：语义化 HTML + WCAG 2.1 AA · memo 隔离流式重渲染 · 4 档响应式 · ErrorBoundary
+├─ 交互：双栏对照 / 缺口标灰 / 单条追问 / 整改清单 / 历史回看 / 流式时间线 / 证据回跳 / 导出
+├─ 持久化：IndexedDB 本地快照（材料 + 结论 + 证据），可回看与删除，无后端数据库
+└─ 工程质量：语义化 HTML + WCAG 2.1 AA · 暗色模式 · 骨架屏 · memo 隔离流式重渲染 · 4 档响应式
                           ↕ 同源 /api/llm（tools 透传 / vision 通道 / 只传命中片段）
 服务端（极简接入层，约 180 行）
 ├─ Node 原生 http：静态托管 + OpenAI 兼容 Chat 接口反向代理（密钥仅在服务端）
@@ -48,7 +49,7 @@
 └─ MCP Server（mcp-server/，零依赖）：JSON-RPC over stdio 暴露检索取证工具
 ```
 
-**架构取舍**：聚焦单一核查链路，不引入向量数据库、后端框架、UI 组件库或 embedding 接口。核心链路只需**一个 Chat Completions API** 即可运行；视觉与语音是可插拔增强，未配置时自动降级。部署与复现成本极低。
+**架构取舍**：聚焦单一核查链路，不引入向量数据库、后端框架、UI 组件库或远程 embedding 接口。核心链路只需**一个 Chat Completions API** 即可运行；视觉、语音与神经网络语义是可插拔增强，未配置时自动降级。部署与复现成本极低。
 
 ## 快速开始
 
@@ -130,9 +131,9 @@ docker run -d -p 4173:4173 --env-file .env.local --restart unless-stopped hechaj
 ## 自检与验证
 
 ```bash
-npm run verify                   # lint → 类型检查 → 35 项核心自检 → MCP 冒烟 → 生产构建
+npm run verify                   # lint → 类型检查 → 52 项核心自检 → MCP 冒烟 → 生产构建
 npm run lint                     # ESLint 9（typescript-eslint + react-hooks），0 error / 0 warning
-npm run test:core                # 核心链路 35 项断言：切片 / 检索 / 证据链 / JSON 容错 / 视频抽帧时间轴
+npm run test:core                # 核心链路 52 项断言：切片 / 检索 / 向量路 / 证据链 / JSON 容错 / 整改清单 / 视频抽帧
 node scripts/retrieval-eval.mjs   # 检索召回对比：单路 / 多路 / 多路+查询扩展（Recall@4、MRR）
 node scripts/demo-preflight.mjs --probe   # 演示与上线前预检：密钥 / 素材 / 服务 / 模型连通
 npm run test:mcp                 # MCP 协议冒烟：initialize / tools/list / tools/call

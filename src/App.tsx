@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckMatrix } from './components/CheckMatrix';
+import { HistoryPanel } from './components/HistoryPanel';
+import { RectifyPanel } from './components/RectifyPanel';
 import { ReportViewer } from './components/ReportViewer';
+import { SkeletonMatrix } from './components/Skeleton';
 import { SummaryBar } from './components/SummaryBar';
 import { Timeline, StreamPanel } from './components/Timeline';
 import { UploadPanel } from './components/UploadPanel';
 import { buildMarkdown, downloadText } from './lib/export';
 import { isSpeechSupported } from './lib/multimodal';
+import { deleteRecord, isHistoryAvailable, listRecords, type RecordSummary } from './lib/store';
 import { useChecker } from './state/useChecker';
 
 export default function App() {
@@ -19,6 +23,7 @@ export default function App() {
     run,
     cancel,
     loadDemo,
+    restoreRecord,
     reset,
     busy,
   } =
@@ -26,6 +31,10 @@ export default function App() {
   const speechSupported = useMemo(() => isSpeechSupported(), []);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [jump, setJump] = useState<{ id: string; seq: number } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [rectifyOpen, setRectifyOpen] = useState(false);
+  const [records, setRecords] = useState<RecordSummary[]>([]);
+  const [historyReady, setHistoryReady] = useState(false);
   const seqRef = useRef(0);
 
   // 出结果后默认展开最需要关注的一条（优先非「已覆盖」），只自动展开一次
@@ -57,16 +66,66 @@ export default function App() {
     return [...ids];
   }, [activeId, state.results, state.bundles]);
 
+  /** 未被任何结论引用的片段：右侧标灰，形成「哪条要求 → 哪段原文」的双向对照 */
+  const uncitedIds = useMemo(() => {
+    if (!state.report || state.results.length === 0) return [];
+    const cited = new Set<string>();
+    for (const result of state.results) {
+      for (const evidence of result.evidence) cited.add(evidence.chunkId);
+    }
+    return state.report.chunks.filter((chunk) => !cited.has(chunk.id)).map((chunk) => chunk.id);
+  }, [state.report, state.results]);
+
   const handleJump = useCallback((id: string) => {
     seqRef.current += 1;
     setJump({ id, seq: seqRef.current });
   }, []);
+
+  // 历史记录：可用性探测放在挂载后，隐私模式下不可用则直接隐藏入口
+  useEffect(() => {
+    let alive = true;
+    void isHistoryAvailable().then((ok) => {
+      if (alive) setHistoryReady(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const refreshRecords = useCallback(async () => {
+    setRecords(await listRecords());
+  }, []);
+
+  const handleOpenHistory = useCallback(() => {
+    setHistoryOpen(true);
+    void refreshRecords();
+  }, [refreshRecords]);
+
+  const handleOpenRecord = useCallback(
+    async (id: string) => {
+      await restoreRecord(id);
+      setHistoryOpen(false);
+      autoOpenedRef.current = false;
+      setActiveId(null);
+      setJump(null);
+    },
+    [restoreRecord],
+  );
+
+  const handleDeleteRecord = useCallback(
+    async (id: string) => {
+      await deleteRecord(id);
+      await refreshRecords();
+    },
+    [refreshRecords],
+  );
 
   const handleReset = useCallback(() => {
     reset();
     autoOpenedRef.current = false;
     setActiveId(null);
     setJump(null);
+    setRectifyOpen(false);
   }, [reset]);
 
   const handleExport = useCallback(() => {
@@ -137,6 +196,11 @@ export default function App() {
         </div>
         <div className="header-actions">
           <span className="tech-tags">React · Function Calling · MCP · RAG · 多模态</span>
+          {historyReady && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleOpenHistory} disabled={busy}>
+              历史
+            </button>
+          )}
           <button type="button" className="btn btn-ghost btn-sm" onClick={loadDemo} disabled={busy}>
             离线演示
           </button>
@@ -211,7 +275,7 @@ export default function App() {
           <h2 className="sr-only">核查结论</h2>
           {state.results.length > 0 ? (
             <>
-              <SummaryBar results={state.results} onExport={handleExport} />
+              <SummaryBar results={state.results} onExport={handleExport} onRectify={() => setRectifyOpen(true)} />
               <CheckMatrix
                 requirements={state.requirements}
                 results={state.results}
@@ -221,6 +285,8 @@ export default function App() {
                 onJump={handleJump}
               />
             </>
+          ) : busy ? (
+            <SkeletonMatrix label={state.timeline[state.timeline.length - 1]?.label ?? '正在准备核查'} />
           ) : (
             <div className="empty-state">
               <div className="empty-icon" aria-hidden="true">
@@ -251,7 +317,7 @@ export default function App() {
         </section>
 
         <aside className="right-col" aria-label="报告原文">
-          <ReportViewer doc={state.report} highlightIds={highlightIds} jump={jump} />
+          <ReportViewer doc={state.report} highlightIds={highlightIds} jump={jump} uncitedIds={uncitedIds} />
         </aside>
       </main>
 
@@ -260,6 +326,23 @@ export default function App() {
         <span className="footer-hint">Ctrl / ⌘ + Enter 开始核查 · Esc 中止</span>
         <span>AI 结论仅供辅助，最终以人工复核为准 · 文档原文不落服务器</span>
       </footer>
+
+      <HistoryPanel
+        open={historyOpen}
+        records={records}
+        onClose={() => setHistoryOpen(false)}
+        onOpen={handleOpenRecord}
+        onDelete={handleDeleteRecord}
+      />
+
+      <RectifyPanel
+        open={rectifyOpen}
+        task={state.task}
+        report={state.report}
+        requirements={state.requirements}
+        results={state.results}
+        onClose={() => setRectifyOpen(false)}
+      />
     </div>
   );
 }

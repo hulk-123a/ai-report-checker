@@ -4,9 +4,10 @@ import type { CheckResult } from '../types';
 interface Props {
   results: CheckResult[];
   onExport: () => void;
+  onRectify: () => void;
 }
 
-export const SummaryBar = memo(function SummaryBar({ results, onExport }: Props) {
+export const SummaryBar = memo(function SummaryBar({ results, onExport, onRectify }: Props) {
   const uid = useId();
   const counts = { covered: 0, partial: 0, missing: 0, conflict: 0 };
   for (const result of results) counts[result.status] += 1;
@@ -50,6 +51,18 @@ export const SummaryBar = memo(function SummaryBar({ results, onExport }: Props)
       </ul>
       <button type="button" className="btn btn-ghost btn-sm" onClick={onExport}>
         导出核查报告
+      </button>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        onClick={onRectify}
+        disabled={results.length - counts.covered === 0}
+        title={results.length - counts.covered === 0 ? '全部要求已覆盖，无需整改' : '按严重程度生成可勾选的整改待办'}
+      >
+        整改清单
+        {results.length - counts.covered > 0 && (
+          <span className="btn-count">{results.length - counts.covered}</span>
+        )}
       </button>
     </section>
   );

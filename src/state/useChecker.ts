@@ -2,6 +2,7 @@ import { useCallback, useReducer, useRef } from 'react';
 import { runCheck, validateResults, type CheckOutput } from '../lib/agent';
 import { buildDoc, parseFile, parseImages, parseVideo } from '../lib/parse';
 import { retrieve } from '../lib/retrieve';
+import { getRecord, saveRecord } from '../lib/store';
 import { isSpeechSupported, startVoiceToText, type VoiceSession } from '../lib/multimodal';
 import {
   SAMPLE_RAW_RESULTS,
@@ -55,6 +56,15 @@ type Action =
   | { type: 'delta'; text: string }
   | { type: 'success'; payload: CheckOutput }
   | { type: 'demo'; task: ParsedDoc; report: ParsedDoc; payload: CheckOutput }
+  | {
+      type: 'restore';
+      task: ParsedDoc;
+      report: ParsedDoc;
+      requirements: Requirement[];
+      results: CheckResult[];
+      bundles: EvidenceBundle[];
+      at: number;
+    }
   | { type: 'error'; message: string }
   | { type: 'voiceDraft'; text: string }
   | { type: 'listening'; value: boolean }
@@ -100,6 +110,26 @@ function reducer(state: State, action: Action): State {
             stage: 'done',
             label: '已载入离线演示数据',
             detail: '界面与结论链路完全一致，未调用模型接口',
+            at: Date.now(),
+          },
+        ],
+      };
+    case 'restore':
+      return {
+        ...state,
+        task: action.task,
+        report: action.report,
+        requirements: action.requirements,
+        results: action.results,
+        bundles: action.bundles,
+        stage: 'done',
+        error: '',
+        streaming: '',
+        timeline: [
+          {
+            stage: 'done',
+            label: '已载入历史核查记录',
+            detail: new Date(action.at).toLocaleString('zh-CN'),
             at: Date.now(),
           },
         ],
@@ -254,7 +284,8 @@ export function useChecker() {
   }, []);
 
   const run = useCallback(async () => {
-    if (!state.task || !state.report) {
+    const { task, report } = state;
+    if (!task || !report) {
       dispatch({ type: 'error', message: '请先上传或粘贴任务书与实践报告' });
       return;
     }
@@ -277,15 +308,26 @@ export function useChecker() {
       }
     };
 
+    const startedAt = Date.now();
     try {
       const payload = await runCheck({
-        taskText: state.task.text,
-        report: state.report,
+        taskText: task.text,
+        report,
         onStage: (stage, label, detail) => dispatch({ type: 'stage', stage, label, detail }),
         onDelta,
         signal: controller.signal,
       });
       dispatch({ type: 'success', payload });
+      // 自动落盘到本机 IndexedDB：失败时静默，绝不影响核查结果展示
+      void saveRecord({
+        task,
+        report,
+        requirements: payload.requirements,
+        results: payload.results,
+        bundles: payload.bundles,
+        durationMs: Date.now() - startedAt,
+        live: true,
+      });
     } catch (error) {
       if (!controller.signal.aborted) {
         dispatch({ type: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -322,6 +364,24 @@ export function useChecker() {
     dispatch({ type: 'demo', task, report, payload: { requirements, results, bundles } });
   }, []);
 
+  /** 从本机历史回看一次核查：还原材料、要求项、结论与证据包，右侧原文也随之恢复 */
+  const restoreRecord = useCallback(async (id: string) => {
+    const record = await getRecord(id);
+    if (!record) {
+      dispatch({ type: 'error', message: '该历史记录已不存在，请刷新历史列表' });
+      return;
+    }
+    dispatch({
+      type: 'restore',
+      task: record.task,
+      report: record.report,
+      requirements: record.requirements,
+      results: record.results,
+      bundles: record.bundles,
+      at: record.at,
+    });
+  }, []);
+
   const busy = ['parsing', 'extracting', 'retrieving', 'judging'].includes(state.stage);
 
   return {
@@ -334,6 +394,7 @@ export function useChecker() {
     run,
     cancel,
     loadDemo,
+    restoreRecord,
     reset: () => dispatch({ type: 'reset' }),
     busy,
   };

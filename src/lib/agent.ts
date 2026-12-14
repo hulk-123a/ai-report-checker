@@ -449,3 +449,53 @@ ${JSON.stringify(requirements, null, 1)}
   );
   return { requirements, results, bundles };
 }
+
+const ADVICE_SYSTEM = `你是实训报告的整改顾问。用户会给你一条核查要求、Agent 的判定结论与理由，以及一句追问。
+请直接给出可执行的改写动作，遵守以下规则：
+- 最多 3 条，每条不超过 45 字，用「1. 2. 3.」编号；
+- 每条都必须落在「在报告的哪一章补写什么」，不要讲道理、不要复述判定结论；
+- 若判定为已覆盖，说明如何进一步取证或补充细节；
+- 不要输出客套话、不要输出 Markdown 标题。`;
+
+const STATUS_LABEL: Record<CheckStatus, string> = {
+  covered: '已覆盖',
+  partial: '部分满足',
+  missing: '缺失',
+  conflict: '存在矛盾',
+};
+
+/**
+ * 单条追问：针对某一条结论，让模型给出「具体怎么改报告」的可执行步骤。
+ * 与整篇核查分开调用，避免为了追问一句而重跑三条阶段；也便于逐条缓存、不透传整篇原文。
+ */
+export async function explainResult(input: {
+  requirement: Requirement;
+  result: CheckResult;
+  question: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { requirement, result, question, signal } = input;
+  const evidenceText = result.evidence.length
+    ? result.evidence.map((item) => `[${item.chunkId}] ${item.quote}`).join('\n')
+    : '（未检索到可引用证据）';
+
+  const user: ChatMessage = {
+    role: 'user',
+    content: [
+      `要求：${requirement.title}`,
+      `原句：${requirement.requirement}`,
+      `判定：${STATUS_LABEL[result.status]}（置信度 ${Math.round(result.confidence * 100)}%）`,
+      `理由：${result.reason}`,
+      `现有建议：${result.suggestion}`,
+      `已引用证据：${evidenceText}`,
+      `追问：${question}`,
+    ].join('\n'),
+  };
+
+  const text = await callLlmText([{ role: 'system', content: ADVICE_SYSTEM }, user], {
+    maxTokens: 480,
+    temperature: 0.3,
+    signal,
+  });
+  return text.trim();
+}
