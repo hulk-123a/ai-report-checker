@@ -65,6 +65,22 @@ function sendJson(res, status, payload) {
 }
 
 /**
+ * 向上游发起一次 chat/completions 请求。
+ * 单独抽出来，便于结构化输出不被支持时去掉 response_format 重试一次。
+ */
+function sendUpstream(endpoint, apiKey, payload) {
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(120_000),
+  });
+}
+
+/**
  * 极简 LLM 反向代理：
  * 1. 密钥只在服务端，前端永远拿不到；
  * 2. 模型地址由服务端环境变量决定，不接受客户端传入，避免 SSRF；
@@ -121,19 +137,31 @@ export function createLlmHandler() {
       }
     }
 
+    // 结构化输出：只接受两种标准取值，避免把客户端任意字段带进上游
+    const responseFormat = body.response_format;
+    if (responseFormat && ['json_object', 'json_schema'].includes(responseFormat.type)) {
+      payload.response_format = { type: responseFormat.type };
+    }
+
     let upstream;
     try {
-      upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`,
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(120_000),
-      });
+      upstream = await sendUpstream(endpoint, config.apiKey, payload);
     } catch (error) {
       return sendJson(res, 502, { error: `模型接口连接失败：${error.message}` });
+    }
+
+    // 上游不支持 response_format 时自动降级重试一次：
+    // 结构化输出是增强项，不能因为端点兼容性差异让整次核查失败
+    if (!upstream.ok && payload.response_format && upstream.status >= 400 && upstream.status < 500) {
+      const probe = await upstream.clone().text().catch(() => '');
+      if (/response_format|json_object|json_schema|unsupported|invalid_request/i.test(probe)) {
+        delete payload.response_format;
+        try {
+          upstream = await sendUpstream(endpoint, config.apiKey, payload);
+        } catch (error) {
+          return sendJson(res, 502, { error: `模型接口连接失败：${error.message}` });
+        }
+      }
     }
 
     if (!upstream.ok) {

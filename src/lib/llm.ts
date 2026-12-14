@@ -39,6 +39,8 @@ export interface CallOptions {
   /** 是否走服务端视觉模型通道 */
   vision?: boolean;
   temperature?: number;
+  /** 结构化输出：要求上游以 JSON 对象返回（不支持的端点由服务端自动降级） */
+  jsonMode?: boolean;
 }
 
 export interface LlmResult {
@@ -95,6 +97,7 @@ export async function callLlm(messages: ChatMessage[], options: CallOptions = {}
       ...(options.tools ? { tools: options.tools } : {}),
       ...(options.toolChoice ? { tool_choice: options.toolChoice } : {}),
       ...(options.vision ? { vision: true } : {}),
+      ...(options.jsonMode ? { response_format: { type: 'json_object' } } : {}),
     },
     options.signal,
   );

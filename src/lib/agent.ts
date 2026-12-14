@@ -8,8 +8,8 @@ import type {
   Requirement,
   Stage,
 } from '../types';
-import { callLlm, callLlmText, type ChatMessage, type ToolDef, type ToolCall } from './llm';
-import { retrieve } from './retrieve';
+import { callLlm, callLlmText, type CallOptions, type ChatMessage, type ToolDef, type ToolCall } from './llm';
+import { retrieveHybrid } from './retrieve';
 
 const SYSTEM_PROMPT = `你是「核查镜」——面向高校实训课程的材料一致性核查 Agent。
 工作铁律：
@@ -107,6 +107,40 @@ export function parseJsonArray(raw: string): unknown[] {
   }
   if (fallback.length) return fallback;
   throw new Error('模型返回格式异常，未解析到结构化结论；建议换用非推理模型或重试一次');
+}
+
+interface JsonCallResult {
+  items: unknown[];
+  /** 首次输出格式不可用，经二次调用修复成功 */
+  repaired: boolean;
+}
+
+/**
+ * 结构化输出入口：要求模型以 JSON 返回，解析失败时自动修复一次。
+ *
+ * 首次失败通常只是格式抖动（多了说明文字、包了代码块、出现尾逗号），
+ * 把失败原因回灌给模型要求重发，比让整次核查直接失败更稳，
+ * 也让「模型偶发不听话」不至于变成用户可见的错误页。
+ */
+async function callJsonArray(messages: ChatMessage[], options: CallOptions): Promise<JsonCallResult> {
+  const first = await callLlmText(messages, { ...options, jsonMode: true });
+  try {
+    return { items: parseJsonArray(first), repaired: false };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const repaired = await callLlmText(
+      [
+        ...messages,
+        { role: 'assistant', content: first.slice(0, 1500) },
+        {
+          role: 'user',
+          content: `上面的输出不是合法 JSON（${reason}）。请重新输出一次：只输出 JSON 数组本身，不要解释文字，不要 Markdown 代码块，不要前后缀。`,
+        },
+      ],
+      { ...options, stream: false, onDelta: undefined, jsonMode: true },
+    );
+    return { items: parseJsonArray(repaired), repaired: true };
+  }
 }
 
 function normalizeRequirements(items: unknown[]): Requirement[] {
@@ -208,7 +242,7 @@ export const RETRIEVE_TOOL: ToolDef = {
   function: {
     name: 'retrieve_evidence',
     description:
-      '在实践报告中检索与某条要求相关的原文片段。输入检索意图与关键词，返回最相关的报告片段编号与原文。当需要对某条要求取证时必须调用本工具。',
+      '在实践报告中检索与某条要求相关的原文片段。需要给出检索意图、关键词，以及 2~3 条从不同角度改写的查询，用于提高召回、覆盖报告里的近义表述。当需要对某条要求取证时必须调用本工具。',
     parameters: {
       type: 'object',
       properties: {
@@ -219,29 +253,61 @@ export const RETRIEVE_TOOL: ToolDef = {
           items: { type: 'string' },
           description: '检索关键词，中文名词或短语，2~6 个',
         },
+        queries: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '2~3 条从不同角度改写的检索语句，覆盖报告可能使用的近义表述。例如要求写「组件化拆分」，可改写为「组件目录分层」「按 views components 拆分」',
+        },
       },
       required: ['intent', 'keywords'],
     },
   },
 };
 
+interface RetrieveArgs {
+  requirementId: string;
+  intent: string;
+  keywords: string[];
+  queries: string[];
+}
+
 /** 解析模型发起的工具调用；参数非法时返回 null，交由降级路径处理 */
-function parseToolArgs(call: ToolCall): { requirementId: string; intent: string; keywords: string[] } | null {
+function parseToolArgs(call: ToolCall): RetrieveArgs | null {
   if (call.function.name !== 'retrieve_evidence') return null;
+  const readList = (value: unknown, max: number): string[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, max)
+      : [];
   try {
     const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
     const intent = String(args.intent ?? '').trim();
-    const keywords = Array.isArray(args.keywords)
-      ? args.keywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).slice(0, 8)
-      : [];
+    const keywords = readList(args.keywords, 8);
+    const queries = readList(args.queries, 4);
     if (!intent && keywords.length === 0) return null;
-    return { requirementId: String(args.requirement_id ?? '').trim(), intent, keywords };
+    return { requirementId: String(args.requirement_id ?? '').trim(), intent, keywords, queries };
   } catch {
     return null;
   }
 }
 
-/** 执行检索工具：真正调用本地 BM25 引擎，返回可追溯的证据包 */
+/**
+ * 把一个核查项拆成多路检索查询，多路融合后交给 RRF 排序：
+ * 意图句做语义召回，要求标题与任务书原句做精确定位，
+ * 关键词补全术语，模型给的改写查询覆盖报告里的近义表述。
+ */
+function buildRoutes(
+  intent: string,
+  requirement: Requirement,
+  keywords: string[],
+  queries: string[] = [],
+): string[] {
+  return [intent, requirement.title, requirement.requirement, ...keywords, ...queries].filter(
+    (route) => typeof route === 'string' && route.trim().length > 0,
+  );
+}
+
+/** 执行检索工具：真正调用本地混合检索引擎，返回可追溯的证据包 */
 function executeRetrieveTool(
   call: ToolCall,
   requirements: Requirement[],
@@ -254,26 +320,26 @@ function executeRetrieveTool(
   const target =
     requirements.find((r) => r.id === args.requirementId) ?? requirements[fallbackIndex] ?? null;
   if (!target) return null;
-  const hits = retrieve(`${args.intent} ${target.title} ${args.keywords.join(' ')}`, report.chunks, 4);
+  const hits = retrieveHybrid(buildRoutes(args.intent, target, args.keywords, args.queries), report.chunks, 4);
   return {
     requirementId: target.id,
     chunkIds: hits.map((hit) => hit.chunk.id),
-    scores: hits.map((hit) => Number(hit.score.toFixed(2))),
+    scores: hits.map((hit) => hit.score),
   };
 }
 
-/** 降级检索：模型未使用工具或工具失败时，仍由本地 BM25 逐条取证，保证链路可用 */
+/** 降级检索：模型未使用工具或工具失败时，仍由本地混合检索逐条取证，保证链路可用 */
 function fallbackRetrieve(requirements: Requirement[], report: ParsedDoc): EvidenceBundle[] {
   return requirements.map((requirement) => {
-    const hits = retrieve(
-      `${requirement.title} ${requirement.requirement} ${requirement.keywords.join(' ')}`,
+    const hits = retrieveHybrid(
+      buildRoutes(requirement.title, requirement, requirement.keywords),
       report.chunks,
       4,
     );
     return {
       requirementId: requirement.id,
       chunkIds: hits.map((hit) => hit.chunk.id),
-      scores: hits.map((hit) => Number(hit.score.toFixed(2))),
+      scores: hits.map((hit) => hit.score),
     };
   });
 }
@@ -289,26 +355,31 @@ export async function runCheck(options: RunCheckOptions): Promise<CheckOutput> {
   const { taskText, report, onStage, onDelta, signal } = options;
   const system: ChatMessage = { role: 'system', content: SYSTEM_PROMPT };
 
-  onStage('extracting', '阶段 1/3 · 拆解任务书要求', 'Agent 正在规划可核查项');
-  const requirementRaw = await callLlmText(
+  onStage('extracting', '阶段 1/3 · 拆解任务书要求', 'Agent 正在规划可核查项 · 结构化输出');
+  const extract = await callJsonArray(
     [system, { role: 'user', content: extractPrompt(taskText) }],
     { maxTokens: 2048, signal },
   );
-  const requirements = normalizeRequirements(parseJsonArray(requirementRaw));
+  const requirements = normalizeRequirements(extract.items);
   if (requirements.length === 0) {
     throw new Error('未能从任务书抽取到要求项，请检查任务书是否为有效文字内容');
+  }
+  if (extract.repaired) {
+    onStage('extracting', '阶段 1/3 · 拆解任务书要求', '首次输出格式异常，已自动修复并重发');
   }
 
   onStage(
     'retrieving',
     `阶段 2/3 · Agent 调用检索工具取证（${requirements.length} 条要求）`,
-    'Function Calling · 模型自主决定检索意图 · BM25+章节加权',
+    'Function Calling · 模型自主决定检索意图 · 多路 BM25 + RRF 融合',
   );
 
   // Function Calling：让模型为每条要求主动发起 retrieve_evidence 工具调用
   const toolPrompt = `下面是要逐条核查的要求项。请为每一条要求调用一次 retrieve_evidence 工具，在实践报告中检索可用于判定的原文证据。
 要求：
-- requirements_id 填对应要求编号；intent 用一句话说明要找什么；keywords 给 2~6 个中文检索关键词。
+- requirement_id 填对应要求编号；intent 用一句话说明要找什么；keywords 给 2~6 个中文检索关键词。
+- queries 给 2~3 条从不同角度改写的检索语句：报告作者可能用别的说法描述同一件事，
+  例如要求写「组件化拆分」，报告可能写「组件目录分层」「按 views components 拆分」。
 - 必须为每条要求各调用一次，不要遗漏，也不要在正文里输出解释。
 <要求项>
 ${JSON.stringify(requirements, null, 1)}
@@ -353,16 +424,19 @@ ${JSON.stringify(requirements, null, 1)}
     'retrieving',
     usedTool
       ? `阶段 2/3 · 工具调用取证完成（${bundles.length} 条）`
-      : `阶段 2/3 · 检索完成（工具降级为本地 BM25，${bundles.length} 条）`,
-    usedTool ? '模型经 Function Calling 主动取证' : '当前模型未返回工具调用，已自动降级',
+      : `阶段 2/3 · 检索完成（工具降级为本地混合检索，${bundles.length} 条）`,
+    usedTool ? '模型经 Function Calling 主动取证 · 多路召回融合' : '当前模型未返回工具调用，已自动降级',
   );
 
-  onStage('judging', '阶段 3/3 · 逐条取证与一致性判定', '流式生成中 · 引用需可追溯');
-  const judgeRaw = await callLlmText(
+  onStage('judging', '阶段 3/3 · 逐条取证与一致性判定', '流式生成中 · 引用需可追溯 · 结构化输出');
+  const judge = await callJsonArray(
     [system, { role: 'user', content: judgePrompt(requirements, bundles, report.chunks) }],
     { stream: true, maxTokens: 4096, onDelta, signal },
   );
-  const results = validateResults(parseJsonArray(judgeRaw), requirements, report);
+  const results = validateResults(judge.items, requirements, report);
+  if (judge.repaired) {
+    onStage('judging', '阶段 3/3 · 逐条取证与一致性判定', '首次输出格式异常，已自动修复并重发');
+  }
 
   const evidenceCount = results.reduce((sum, item) => sum + item.evidence.length, 0);
   const traced = usedTool

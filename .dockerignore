@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.env.local
+.env
+*.log
+演示视频.mp4
+作品介绍文档.pdf
+技术文档.pdf
+docs/screenshots

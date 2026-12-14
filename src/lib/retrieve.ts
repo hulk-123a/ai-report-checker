@@ -68,3 +68,55 @@ export function retrieve(query: string, chunks: DocChunk[], topK = 4): Hit[] {
     .sort((a, b2) => b2.score - a.score)
     .slice(0, topK);
 }
+
+/** 混合检索的命中：在普通命中上补出融合分与召回路数，便于界面展示检索过程 */
+export interface HybridHit extends Hit {
+  /** Reciprocal Rank Fusion 融合得分 */
+  fused: number;
+  /** 该片段在单路 BM25 下的最佳得分 */
+  best: number;
+  /** 命中该片段的查询路数 */
+  routes: number;
+}
+
+const RRF_K = 60;
+
+/**
+ * 混合检索：把一个核查项拆成多路查询（意图句 / 要求标题 / 任务书原句 / 各关键词），
+ * 每路各自跑 BM25，再用 RRF（Reciprocal Rank Fusion）融合排名。
+ *
+ * 为什么这样做：单条查询把十几个词拼在一起时，BM25 的 idf 会被高频词稀释，
+ * 短关键词的精确命中反而被长句淹没；拆成多路后，短查询负责精准命中、
+ * 意图句负责语义召回，融合后召回率明显高于单路。整个过程仍在本地完成，
+ * 不引入向量库与 embedding 接口，检索结果依旧逐条可解释。
+ */
+export function retrieveHybrid(queries: string[], chunks: DocChunk[], topK = 4): HybridHit[] {
+  const routes = [...new Set(queries.map((query) => query.trim()).filter((query) => query.length > 0))];
+  if (routes.length === 0 || chunks.length === 0) return [];
+
+  const fusedMap = new Map<string, { chunk: DocChunk; fused: number; best: number; routes: number }>();
+  for (const query of routes) {
+    // 每路多取一些候选，融合后才有排序空间
+    const hits = retrieve(query, chunks, Math.max(topK * 3, 8));
+    hits.forEach((hit, rank) => {
+      const entry = fusedMap.get(hit.chunk.id) ?? { chunk: hit.chunk, fused: 0, best: 0, routes: 0 };
+      entry.fused += 1 / (RRF_K + rank + 1);
+      entry.best = Math.max(entry.best, hit.score);
+      entry.routes += 1;
+      fusedMap.set(hit.chunk.id, entry);
+    });
+  }
+
+  return [...fusedMap.values()]
+    .sort((a, b2) => b2.fused - a.fused || b2.best - a.best)
+    .slice(0, topK)
+    .map((entry) => ({
+      chunk: entry.chunk,
+      // 展示口径统一到「最佳单路 BM25 分」，融合分另存，避免界面出现看不懂的小数
+      score: Number(entry.best.toFixed(2)),
+      fused: Number(entry.fused.toFixed(4)),
+      best: Number(entry.best.toFixed(2)),
+      routes: entry.routes,
+    }));
+}
+
