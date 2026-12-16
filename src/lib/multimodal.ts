@@ -117,6 +117,33 @@ export function startVoiceToText(
   return { stop: () => recognizer.stop(), done };
 }
 
+/**
+ * 截图 OCR 前压缩：长边压到 1600px 的 JPEG（透明区域铺白底）。
+ * 原图直传大截图时 base64 会逼近 /api/llm 的 12MB 上限，也白白消耗视觉 token；
+ * 压缩失败（老浏览器 / 特殊格式）由调用方回退为原图。
+ */
+export const OCR_MAX_EDGE = 1600;
+export async function compressImageFile(file: File, maxEdge = OCR_MAX_EDGE, quality = 0.85): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('当前浏览器不支持 canvas，无法压缩截图');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, width, height);
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 export const IMAGE_OCR_PROMPT = `这是一张课程实践报告或任务书的截图。请逐字识别图片中的全部文字，保持原有段落与标题结构。
 要求：
 - 只输出识别出的文字，不要解释、不要评论、不要加 Markdown 代码块；

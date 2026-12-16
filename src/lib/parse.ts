@@ -2,7 +2,7 @@ import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { DocSource, ParsedDoc } from '../types';
 import { chunkText } from './chunk';
 import { callLlmText, fileToDataUrl, type ChatMessage } from './llm';
-import { IMAGE_OCR_PROMPT } from './multimodal';
+import { compressImageFile, IMAGE_OCR_PROMPT } from './multimodal';
 import { extractFrames, formatTime, VIDEO_OCR_PROMPT } from './video';
 
 function normalize(raw: string): string {
@@ -116,7 +116,8 @@ async function ocrOne(file: File, signal?: AbortSignal): Promise<string> {
   if (!IMAGE_EXTS.includes(ext)) {
     throw new Error('图片仅支持 PNG / JPG / JPEG / WEBP / BMP');
   }
-  const dataUrl = await fileToDataUrl(file);
+  // 先压到长边 1600px 的 JPEG 再上传（失败则回退原图）；报错信息保留原文件名
+  const dataUrl = await compressImageFile(file).catch(() => fileToDataUrl(file));
   const messages: ChatMessage[] = [
     {
       role: 'user',

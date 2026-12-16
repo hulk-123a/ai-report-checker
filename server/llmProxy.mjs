@@ -31,6 +31,8 @@ export function getConfig() {
     // 视觉/图像理解可独立指定基地址与模型；未指定则复用主模型（要求其兼容 image_url 多模态消息）
     visionModel: env.LLM_VISION_MODEL || '',
     visionBaseUrl: env.LLM_VISION_BASE_URL || '',
+    // 视觉模型可单独使用另一家厂商的密钥（如免费 GLM-4V-Flash、通义 VL），留空则复用主密钥
+    visionApiKey: env.LLM_VISION_API_KEY || '',
   };
 }
 
@@ -93,11 +95,7 @@ export function createLlmHandler() {
     }
 
     const config = getConfig();
-    if (!config.apiKey || config.apiKey.includes('xxxxxxxx')) {
-      return sendJson(res, 500, {
-        error: '尚未配置模型密钥：请把 .env.example 复制为 .env.local，填写 LLM_API_KEY 后重启服务',
-      });
-    }
+    const missing = (key) => !key || key.includes('xxxxxxxx');
 
     let body;
     try {
@@ -115,6 +113,16 @@ export function createLlmHandler() {
     if (wantVision && !config.vision) {
       return sendJson(res, 403, {
         error: '视觉模态未启用。请在服务端 .env.local 设置 LLM_VISION=true 并可选用 LLM_VISION_MODEL / LLM_VISION_BASE_URL 指定视觉模型。',
+      });
+    }
+
+    // 密钥选择：视觉请求优先用视觉专用密钥，未配置则复用主模型密钥
+    const upstreamKey = wantVision ? config.visionApiKey || config.apiKey : config.apiKey;
+    if (missing(upstreamKey)) {
+      return sendJson(res, 500, {
+        error: wantVision
+          ? '尚未配置视觉模型密钥：请在服务端设置 LLM_VISION_API_KEY（或复用 LLM_API_KEY）后重启服务'
+          : '尚未配置模型密钥：请把 .env.example 复制为 .env.local，填写 LLM_API_KEY 后重启服务',
       });
     }
 
@@ -145,7 +153,7 @@ export function createLlmHandler() {
 
     let upstream;
     try {
-      upstream = await sendUpstream(endpoint, config.apiKey, payload);
+      upstream = await sendUpstream(endpoint, upstreamKey, payload);
     } catch (error) {
       return sendJson(res, 502, { error: `模型接口连接失败：${error.message}` });
     }
@@ -157,7 +165,7 @@ export function createLlmHandler() {
       if (/response_format|json_object|json_schema|unsupported|invalid_request/i.test(probe)) {
         delete payload.response_format;
         try {
-          upstream = await sendUpstream(endpoint, config.apiKey, payload);
+          upstream = await sendUpstream(endpoint, upstreamKey, payload);
         } catch (error) {
           return sendJson(res, 502, { error: `模型接口连接失败：${error.message}` });
         }
