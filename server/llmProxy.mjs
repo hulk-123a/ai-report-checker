@@ -158,12 +158,26 @@ export function createLlmHandler() {
       return sendJson(res, 502, { error: `模型接口连接失败：${error.message}` });
     }
 
-    // 上游不支持 response_format 时自动降级重试一次：
-    // 结构化输出是增强项，不能因为端点兼容性差异让整次核查失败
-    if (!upstream.ok && payload.response_format && upstream.status >= 400 && upstream.status < 500) {
+    // 兼容性降级重试（仅 4xx 且只重试一次）：
+    // 1. 上游不支持 response_format → 去掉该字段；
+    // 2. 上游对 max_tokens 有更小上限（如 glm-4v-flash 限制 [1,1024]）→ 按报错里的上限钳制后重试。
+    // 结构化输出与输出长度都是增强项，不能因为端点差异让整次核查 / OCR 直接失败
+    if (!upstream.ok && upstream.status >= 400 && upstream.status < 500) {
       const probe = await upstream.clone().text().catch(() => '');
-      if (/response_format|json_object|json_schema|unsupported|invalid_request/i.test(probe)) {
+      let retry = false;
+      if (payload.response_format && /response_format|json_object|json_schema|unsupported|invalid_request/i.test(probe)) {
         delete payload.response_format;
+        retry = true;
+      }
+      if (/max_tokens/i.test(probe)) {
+        const range = probe.match(/\[\s*\d+\s*,\s*(\d+)\s*\]/);
+        const cap = range ? Number(range[1]) : 1024;
+        if (Number.isFinite(cap) && cap > 0 && payload.max_tokens > cap) {
+          payload.max_tokens = cap;
+          retry = true;
+        }
+      }
+      if (retry) {
         try {
           upstream = await sendUpstream(endpoint, upstreamKey, payload);
         } catch (error) {
