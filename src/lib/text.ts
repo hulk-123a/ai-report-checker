@@ -4,6 +4,8 @@
  * 又不必互相 import，避免循环依赖。
  */
 
+import type { DocChunk } from '../types';
+
 const STOP_WORDS = new Set(
   '的 了 和 与 或 在 是 有 对 中 为 以 及 等 并 也 上 下 这 那 其 之 可 要 应 需 一个 进行 内容 要求 相关 我们 使用'.split(
     ' ',
@@ -27,6 +29,6 @@ export function tokenize(text: string): string[] {
 
 /** 单条检索命中：片段 + 相关度分数 */
 export interface Hit {
-  chunk: import('../types').DocChunk;
+  chunk: DocChunk;
   score: number;
 }

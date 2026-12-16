@@ -146,7 +146,7 @@ MCP Server 暴露 `retrieve_evidence` 与 `list_reports` 两个工具，通过�
 ## 工程质量与无障碍
 
 - **规范**：TypeScript 严格模式 + ESLint 9（TS 与 React Hooks 规则）+ `verify` 流水线；
-- **性能**：流式输出独立 memo 组件，token 增量不触发列表/原文重绘；入口 gzip 18.4KB，React vendor 独立长缓存，pdf/mammoth 按需加载；服务端 Brotli 预压缩；
+- **性能**：流式输出独立 memo 组件，token 增量不触发列表/原文重绘；首屏 JS gzip 约 72KB（应用 27KB + React 45KB），pdf / mammoth 按需分包（各约 334KB / 305KB，仅点开对应格式时加载）；服务端 Brotli 预压缩；
 - **无障碍**：skip link、完整标题层级、`aria-expanded/controls`、`aria-live` 播报、`:focus-visible` 焦点环、全部文字对比度 ≥4.5:1、`prefers-reduced-motion`、触摸目标 ≥44px；
 - **响应式**：390 / 820 / 1280 / 1600 四档实测无横向溢出，平板下两份材料并排，移动端矩阵改两行网格；
 - **可靠性**：全局 ErrorBoundary + 错误重试、AbortController 中止、离线演示走同一套真实检索与校验代码路径。

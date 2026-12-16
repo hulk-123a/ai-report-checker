@@ -283,8 +283,13 @@ export function useChecker() {
       });
   }, []);
 
+  // 先取出本次核查依赖的两份文档，回调里不再引用整个 state（避免无效重建）
+  const runTask = state.task;
+  const runReport = state.report;
+
   const run = useCallback(async () => {
-    const { task, report } = state;
+    const task = runTask;
+    const report = runReport;
     if (!task || !report) {
       dispatch({ type: 'error', message: '请先上传或粘贴任务书与实践报告' });
       return;
@@ -336,7 +341,7 @@ export function useChecker() {
       if (timer !== undefined) window.clearTimeout(timer);
       if (pending) dispatch({ type: 'delta', text: pending });
     }
-  }, [state.task, state.report]);
+  }, [runTask, runReport]);
 
   const cancel = useCallback(() => {
     abortRef.current?.abort();
