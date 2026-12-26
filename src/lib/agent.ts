@@ -194,7 +194,8 @@ export function validateResults(
 
     const rawStatus = String(record.status ?? 'missing') as CheckStatus;
     const status: CheckStatus = STATUSES.includes(rawStatus) ? rawStatus : 'missing';
-    const evidence: Evidence[] = (Array.isArray(record.evidence) ? record.evidence : [])
+    const rawEvidence: unknown[] = Array.isArray(record.evidence) ? record.evidence : [];
+    const evidence: Evidence[] = rawEvidence
       .map((entry) => {
         const item = (entry ?? {}) as Record<string, unknown>;
         const quote = String(item.quote ?? '').trim();
@@ -208,12 +209,19 @@ export function validateResults(
 
     const confidence = Math.max(0, Math.min(1, Number(record.confidence) || 0.5));
     const finalStatus: CheckStatus = status === 'covered' && evidence.length === 0 ? 'partial' : status;
+    // 模型给了引用但全部未通过逐字核验时，在判定理由里如实说明，避免「无证据」与理由自相矛盾
+    const dropped = rawEvidence.length - evidence.length;
+    const baseReason = String(record.reason ?? '模型未给出判定依据').slice(0, 300);
+    const reason =
+      dropped > 0
+        ? `${baseReason}（模型引用的 ${dropped} 处原文未通过逐字核验，已丢弃）`.slice(0, 340)
+        : baseReason;
 
     return {
       id: requirement.id,
       status: finalStatus,
       confidence,
-      reason: String(record.reason ?? '模型未给出判定依据').slice(0, 300),
+      reason,
       evidence,
       suggestion: String(record.suggestion ?? '建议对照任务书补充相应内容').slice(0, 300),
       // 可控性兜底：证据不足、结论矛盾或置信度过低时，显式要求人工复核

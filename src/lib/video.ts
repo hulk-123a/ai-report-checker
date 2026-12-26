@@ -138,6 +138,43 @@ export function formatTime(seconds: number): string {
   return `${mm}:${ss}`;
 }
 
+/**
+ * 视觉模型拒绝「单次多图」时的报错特征。
+ * 实测智谱 glm-4v-flash 一次只接受 1 张图片，多图会返回
+ * HTTP 400 code 1210「输入图片数量超过限制」；此时降级为逐帧识别，
+ * 避免免费 / 轻量视觉模型下整条视频抽帧链路不可用。
+ */
+export function isImageCountLimitError(message: string): boolean {
+  return /图片数量|图片.{0,6}限制|image.{0,12}(count|limit|number)|too many images|maximum.{0,12}image|1210/i.test(
+    message,
+  );
+}
+
+/**
+ * 把「逐帧识别」的结果按时间点合并为一份文本：相邻且完全相同的画面只保留一次，
+ * 与多帧单次识别时模型自然去重的效果保持一致。
+ */
+export function mergeFrameTexts(frames: { time: number }[], texts: string[]): string {
+  const parts: string[] = [];
+  let last = '';
+  frames.forEach((frame, index) => {
+    const text = (texts[index] ?? '').replace(/\r\n?/g, '\n').trim();
+    // 同一画面在不同帧的识别结果常只差空格（如「Vue 3」与「Vue3」），按去空白后的内容判重
+    const key = text.replace(/\s+/g, '');
+    if (!key || key === last) return;
+    last = key;
+    parts.push(`【时间点 ${formatTime(frame.time)}】\n${text}`);
+  });
+  return parts.join('\n\n');
+}
+
+/** 逐帧降级时，每次只发送一帧，提示词相应改为单帧说明 */
+export const SINGLE_FRAME_OCR_PROMPT = `这是一段录屏视频中抽取的一个关键帧（时间点见下方），画面可能是课程实践报告的文档或演示界面。
+请逐字识别这一帧画面中的全部文字，格式要求：
+- 保持标题、段落、表格的行文结构，表格用「字段：值」逐行表示；
+- 只输出识别结果，不要解释、不要评论、不要加 Markdown 代码块、不要输出时间点；
+- 无法辨认的字用「□」代替，不要臆造内容。`;
+
 export const VIDEO_OCR_PROMPT = `这是同一段视频按时间轴抽取的若干关键帧，可能是课程实践报告的录屏或演示画面。
 请综合所有帧，按时间顺序输出画面中的文字内容，格式要求：
 - 每帧以「【时间点 秒】」开头，随后逐行输出该帧识别到的文字；

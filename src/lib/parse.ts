@@ -3,7 +3,14 @@ import type { DocSource, ParsedDoc } from '../types';
 import { chunkText } from './chunk';
 import { callLlmText, fileToDataUrl, type ChatMessage } from './llm';
 import { compressImageFile, IMAGE_OCR_PROMPT } from './multimodal';
-import { extractFrames, formatTime, VIDEO_OCR_PROMPT } from './video';
+import {
+  extractFrames,
+  formatTime,
+  isImageCountLimitError,
+  mergeFrameTexts,
+  SINGLE_FRAME_OCR_PROMPT,
+  VIDEO_OCR_PROMPT,
+} from './video';
 
 function normalize(raw: string): string {
   return raw
@@ -185,13 +192,33 @@ export async function parseVideo(
   const frames = await extractFrames(file, 6, signal, onProgress);
   onProgress?.(frames.length, frames.length);
 
-  const messages: ChatMessage[] = [
+  const raw = await ocrFrames(frames, signal);
+  if (normalize(raw).length < 30) {
+    throw new Error('视频画面未能识别出足够文字，请确认录制的是文档/界面文字画面');
+  }
+
+  const header = `【视频抽帧识别 · ${file.name} · 共 ${frames.length} 帧】`;
+  return buildDoc(`${file.name} · 视频抽帧`, `${header}\n${normalize(raw)}`, prefix, 'video');
+}
+
+/**
+ * 把抽出的关键帧交给视觉模型识别。
+ *
+ * 首选「一次请求送全部帧」，让模型跨帧去重、保持时间顺序；
+ * 部分视觉模型限制单次请求的图片数量（glm-4v-flash 仅接受 1 张，返回 1210），
+ * 此时自动降级为逐帧识别，再用时间点合并，保证抽帧链路在低成本模型上仍可用。
+ */
+async function ocrFrames(frames: { time: number; dataUrl: string }[], signal?: AbortSignal): Promise<string> {
+  const batch: ChatMessage[] = [
     {
       role: 'user',
       content: [
-        { type: 'text', text: `${VIDEO_OCR_PROMPT}\n\n本次共 ${frames.length} 帧，时间点：${frames
-          .map((frame) => `${formatTime(frame.time)}`)
-          .join('、')}` },
+        {
+          type: 'text',
+          text: `${VIDEO_OCR_PROMPT}\n\n本次共 ${frames.length} 帧，时间点：${frames
+            .map((frame) => formatTime(frame.time))
+            .join('、')}`,
+        },
         ...frames.map((frame) => ({
           type: 'image_url' as const,
           image_url: { url: frame.dataUrl, detail: 'high' as const },
@@ -199,12 +226,51 @@ export async function parseVideo(
       ],
     },
   ];
+  try {
+    return await callLlmText(batch, { vision: true, maxTokens: 4096, temperature: 0, signal });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!isImageCountLimitError(message)) throw error;
 
-  const raw = await callLlmText(messages, { vision: true, maxTokens: 4096, temperature: 0, signal });
-  if (normalize(raw).length < 30) {
-    throw new Error('视频画面未能识别出足够文字，请确认录制的是文档/界面文字画面');
+    const ocrFrame = async (frame: { time: number; dataUrl: string }): Promise<string> => {
+      if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
+      return callLlmText(
+        [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `${SINGLE_FRAME_OCR_PROMPT}\n\n时间点：${formatTime(frame.time)}` },
+              { type: 'image_url', image_url: { url: frame.dataUrl, detail: 'high' } },
+            ],
+          },
+        ],
+        { vision: true, maxTokens: 4096, temperature: 0, signal },
+      );
+    };
+
+    // 逐帧识别：3 路并发把 6 帧的等待时间压到约三分之一；并发被限流时退回串行
+    let texts: string[];
+    try {
+      texts = await mapWithConcurrency(frames, 3, ocrFrame);
+    } catch {
+      texts = [];
+      for (const frame of frames) texts.push(await ocrFrame(frame));
+    }
+    return mergeFrameTexts(frames, texts);
   }
+}
 
-  const header = `【视频抽帧识别 · ${file.name} · 共 ${frames.length} 帧】`;
-  return buildDoc(`${file.name} · 视频抽帧`, `${header}\n${normalize(raw)}`, prefix, 'video');
+/** 限定并发数的顺序映射：结果顺序与输入一致，不引入额外依赖 */
+async function mapWithConcurrency<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const run = async () => {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      results[index] = await worker(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  return results;
 }

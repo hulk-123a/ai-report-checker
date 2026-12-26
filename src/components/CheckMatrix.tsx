@@ -197,7 +197,7 @@ export const CheckMatrix = memo(function CheckMatrix({
                         type="button"
                         key={id}
                         onClick={() => onJump(id)}
-                        aria-label={`查看检索命中片段 ${id}，BM25 相关度 ${bundle.scores[index]?.toFixed(1)}`}
+                        aria-label={`查看检索命中片段 ${id}，多路召回融合得分 ${bundle.scores[index]?.toFixed(1)}`}
                       >
                         {id}
                         <small aria-hidden="true">{bundle.scores[index]?.toFixed(1)}</small>

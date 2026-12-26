@@ -13,7 +13,7 @@ import {
   SAMPLE_REQUIREMENTS,
   SAMPLE_TASK_TEXT,
 } from '../src/lib/sample';
-import { formatTime, planFrameTimes } from '../src/lib/video';
+import { formatTime, isImageCountLimitError, mergeFrameTexts, planFrameTimes } from '../src/lib/video';
 import { normalizeTerm, retrieveVector } from '../src/lib/vector';
 import type { ParsedDoc } from '../src/types';
 
@@ -61,6 +61,23 @@ for (const result of results) {
   }
 }
 assert(results.find((item) => item.id === 'Q5')?.evidence.length === 0, '无证据项被正确判定为缺失且不带引用');
+const tampered = validateResults(
+  [
+    {
+      id: 'Q1',
+      status: 'covered',
+      confidence: 0.95,
+      reason: '报告里写了全部章节',
+      evidence: [{ chunkId: 'r-1', quote: '报告包含需求分析、系统设计、功能实现、测试与总结五个章节' }],
+      suggestion: '无需修改',
+    },
+  ],
+  [SAMPLE_REQUIREMENTS[0]],
+  report,
+);
+assert(tampered[0].evidence.length === 0, '模型编造的引用被逐字核验丢弃');
+assert(tampered[0].status === 'partial', 'covered 却无有效证据 → 自动降级为 partial');
+assert(tampered[0].needsReview && tampered[0].reason.includes('未通过逐字核验'), '理由中如实说明有引用被核验丢弃');
 
 console.log('\n[4] 模型输出容错解析');
 assert(parseJsonArray('[{"id":"Q1"}]').length === 1, '纯 JSON 数组');
@@ -76,6 +93,17 @@ assert(times.every((time, index) => index === 0 || time > times[index - 1]), '�
 assert(planFrameTimes(10, 99).length === 12, '抽帧数上限 12，避免请求体过大');
 assert(planFrameTimes(0, 6).length === 0 && planFrameTimes(Number.NaN, 6).length === 0, '异常时长返回空数组');
 assert(formatTime(65) === '01:05', '时间点格式化为 mm:ss');
+assert(
+  isImageCountLimitError('模型接口返回 HTTP 400：{"error":{"code":"1210","message":"输入图片数量超过限制"}}'),
+  '识别多图上限报错 → 触发逐帧降级',
+);
+assert(!isImageCountLimitError('模型接口返回 HTTP 401：invalid api key'), '普通鉴权报错不误判为多图上限');
+const merged = mergeFrameTexts(
+  [{ time: 5 }, { time: 15 }, { time: 25 }],
+  ['五、总结\n本次实训完成了三个功能页面', '五、总结 本次实训完成了三个功能页面', '六、参考文档\nVue 3 官方文档'],
+);
+assert((merged.match(/【时间点/g) ?? []).length === 2, '逐帧合并：相邻重复画面只保留一次');
+assert(merged.includes('00:25') && !merged.includes('00:15'), '逐帧合并保留时间点并跳过重复帧');
 
 
 console.log('\n[6] 向量召回（第三路）');
